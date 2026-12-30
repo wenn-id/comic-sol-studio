@@ -640,9 +640,7 @@ class EngineGatewayContractTests(GatewayFixture):
             )
         )
         self.assertIsInstance(update_outcome, ProjectSnapshot)
-        self.assertEqual(
-            snapshot.revision + 1, cast(ProjectSnapshot, update_outcome).revision
-        )
+        self.assertEqual(snapshot.revision + 1, cast(ProjectSnapshot, update_outcome).revision)
         self.assertEqual(
             story["theme"],
             json.loads((snapshot.root / "plan/story-plan.json").read_text())["theme"],

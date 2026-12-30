@@ -71,12 +71,16 @@ jobs:
         fi
     - name: Build the native engine
       shell: bash
+      env:
+        # Keep Cargo's target dir short: the vendored codec ExternalProject
+        # trees exceed the Windows MAX_PATH limit under the checkout path.
+        CARGO_TARGET_DIR: ${{ runner.temp }}/comic-sol-target
       run: |
         set -euo pipefail
         cd .engine/rust/status
         cargo build --locked --bin comic-sol
         mkdir -p "$GITHUB_WORKSPACE/.engine-bin"
-        cp target/debug/comic-sol "$GITHUB_WORKSPACE/.engine-bin/" 2>/dev/null || cp target/debug/comic-sol.exe "$GITHUB_WORKSPACE/.engine-bin/"
+        cp "$CARGO_TARGET_DIR/debug/comic-sol" "$GITHUB_WORKSPACE/.engine-bin/" 2>/dev/null || cp "$CARGO_TARGET_DIR/debug/comic-sol.exe" "$GITHUB_WORKSPACE/.engine-bin/"
         if [[ "$RUNNER_OS" == Windows ]]; then
           engine_bin="$(cygpath -w "$GITHUB_WORKSPACE/.engine-bin/comic-sol.exe")"
         else
