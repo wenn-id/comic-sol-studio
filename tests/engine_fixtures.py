@@ -102,11 +102,7 @@ def mcp_tool_names() -> tuple[str, ...]:
                     continue
                 tools = frame.get("result", {}).get("tools")
                 if isinstance(tools, list):
-                    names = [
-                        str(tool.get("name"))
-                        for tool in tools
-                        if isinstance(tool, dict)
-                    ]
+                    names = [str(tool.get("name")) for tool in tools if isinstance(tool, dict)]
                     break
             return tuple(names)
         finally:
@@ -126,9 +122,7 @@ def canonical_json_bytes(value: object) -> bytes:
 
 def canonical_artifact_bytes(value: object) -> bytes:
     """Serialize sorted, two-space UTF-8 JSON with one trailing newline."""
-    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(
-        "utf-8"
-    )
+    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def _strings(value: object) -> list[str]:
@@ -247,8 +241,7 @@ def layout_rects(name: str) -> list[dict[str, int]]:
     except KeyError as error:
         raise ValueError(f"unknown layout: {name}") from error
     return [
-        {"x": x, "y": y, "width": width, "height": height}
-        for x, y, width, height in rectangles
+        {"x": x, "y": y, "width": width, "height": height} for x, y, width, height in rectangles
     ]
 
 
@@ -402,12 +395,7 @@ def png_bytes(width: int, height: int, color: str = "navy") -> bytes:
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     row = b"\x00" + bytes(rgb) * width
     idat = zlib.compress(row * height)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", idat)
-        + chunk(b"IEND", b"")
-    )
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
 def write_png(path: Path, width: int, height: int, color: str = "navy") -> Path:
@@ -427,9 +415,7 @@ def planner_project(test_case: unittest.TestCase) -> tuple[Path, Path]:
     source = root / "source.txt"
     source.write_text("A courier carries the last light.", encoding="utf-8")
     request = root / "request.json"
-    request.write_text(
-        json.dumps({"mode": "short_prompt", "language": "en"}), encoding="utf-8"
-    )
+    request.write_text(json.dumps({"mode": "short_prompt", "language": "en"}), encoding="utf-8")
     comic_sol(
         "init",
         "--output-root",

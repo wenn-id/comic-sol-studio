@@ -610,9 +610,7 @@ class EngineGatewayContractTests(GatewayFixture):
                 outcomes.append(
                     (
                         "update",
-                        self.gateway.update_plan(
-                            snapshot.project_id, snapshot.revision, candidate
-                        ),
+                        self.gateway.update_plan(snapshot.project_id, snapshot.revision, candidate),
                     )
                 )
             except BaseException as error:
@@ -666,7 +664,10 @@ class EngineGatewayContractTests(GatewayFixture):
         original_call = EngineGateway._call
 
         def blocking_call(gateway_self, op, params=None, **kwargs):
-            if op == "project.update_plan" and threading.current_thread().name == "first-plan-updater":
+            if (
+                op == "project.update_plan"
+                and threading.current_thread().name == "first-plan-updater"
+            ):
                 commit_started.set()
                 if not release_commit.wait(5):
                     raise TimeoutError("test did not release the first Plan commit")

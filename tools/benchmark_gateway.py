@@ -89,12 +89,8 @@ def main() -> None:
         "project": {"page_count": 1, "panel_count": 1},
     }
 
-    results["snapshot"] = _time(
-        lambda: gateway.snapshot(project_id, revision), args.iterations
-    )
-    results["read_plan"] = _time(
-        lambda: gateway.read_plan(project_id, revision), args.iterations
-    )
+    results["snapshot"] = _time(lambda: gateway.snapshot(project_id, revision), args.iterations)
+    results["read_plan"] = _time(lambda: gateway.read_plan(project_id, revision), args.iterations)
     results["planning_input"] = _time(
         lambda: gateway.planning_input(project_id, revision), args.iterations
     )

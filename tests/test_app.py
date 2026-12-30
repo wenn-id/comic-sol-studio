@@ -625,9 +625,9 @@ class WebApplicationTests(unittest.TestCase):
         web_project = Path(__file__).resolve().parents[1]
         pinned = (web_project / "ENGINE_COMMIT").read_text(encoding="utf-8").strip()
         self.assertRegex(pinned, r"^[0-9a-f]{40}$")
-        metadata = tomllib.loads(
-            (web_project / "pyproject.toml").read_text(encoding="utf-8")
-        )["project"]
+        metadata = tomllib.loads((web_project / "pyproject.toml").read_text(encoding="utf-8"))[
+            "project"
+        ]
         self.assertFalse(
             any(dependency.startswith("comic-sol==") for dependency in metadata["dependencies"])
         )
@@ -701,7 +701,7 @@ print(gateway.NativeClient.__name__)
             "cargo build --locked --bin comic-sol",
             "COMIC_SOL_BIN=",
             "requirements/locks/web-${{ matrix.lock }}-x86_64.txt",
-            'python -m build --no-isolation --wheel -o dist',
+            "python -m build --no-isolation --wheel -o dist",
             "python -m pip install --no-deps --force-reinstall dist/comic_sol_web-*.whl",
             "rm -rf .engine",
             'python -m unittest discover -s tests -p "test_*.py" -v',

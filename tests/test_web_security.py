@@ -514,6 +514,7 @@ class TestCallbackForgeryAndRace(WiredAppFixture):
         from comic_sol_web.generation.service import (
             GenerationConflictError,
         )
+
         client, _auth = self.client(self.alice)
         # Use the agent provider so the job enters POLLING and keeps its
         # external_job_id bound while the callback surface is exercised.

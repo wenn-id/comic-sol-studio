@@ -142,9 +142,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         page_bytes = page_png.read_bytes()
         clean_png = composed.root / "panels/p01-01/clean.png"
         clean_bytes = clean_png.read_bytes()
-        repeated = self.service.prepare_pages(
-            self.alice, composed.project_id, composed.revision
-        )
+        repeated = self.service.prepare_pages(self.alice, composed.project_id, composed.revision)
         self.assertEqual("COMPOSED", repeated.status)
         self.assertEqual(page_bytes, page_png.read_bytes())
         self.assertEqual(clean_bytes, clean_png.read_bytes())
@@ -343,9 +341,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
 
         with mock.patch.object(EngineGateway, "_reconcile_row", flaky_reconcile):
             with self.assertRaises(RuntimeError):
-                self.service.prepare_pages(
-                    self.alice, snapshot.project_id, snapshot.revision
-                )
+                self.service.prepare_pages(self.alice, snapshot.project_id, snapshot.revision)
         self.gateway = EngineGateway.open(self.data_root)
         self.service = ProjectService(self.gateway)
         updated = self.service.snapshot(self.alice, snapshot.project_id)

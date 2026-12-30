@@ -239,9 +239,9 @@ class WebConfig:
             # Containers publish only on the host loopback, so binding every
             # interface inside the container netns is equivalent. Any other
             # non-loopback bind still requires the explicit opt-in flag.
-            container_bind = host == "0.0.0.0" and environ.get(
-                "COMIC_SOL_WEB_CONTAINER_BIND", ""
-            ).strip() == "1"
+            container_bind = (
+                host == "0.0.0.0" and environ.get("COMIC_SOL_WEB_CONTAINER_BIND", "").strip() == "1"
+            )
             if not container_bind:
                 raise WebConfigError(
                     "COMIC_SOL_WEB_HOST must be a loopback IP address "
