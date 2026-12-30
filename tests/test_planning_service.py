@@ -273,6 +273,9 @@ class PlanningServiceTests(GatewayFixture):
             "ANTHROPIC_API_KEY": "private-test-credential",
         }
         app = create_app(WebConfig.local_from_env(environment))
+        self.addCleanup(
+            lambda: app.state.projects.gateway.close() if hasattr(app.state, "projects") else None
+        )
         self.assertFalse(hasattr(app.state, "planning"))
         with (
             patch.dict("os.environ", environment),
