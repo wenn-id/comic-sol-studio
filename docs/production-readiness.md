@@ -75,9 +75,21 @@ native engine migration. Statuses: **VERIFIED**, **PARTIAL**,
 
 ## Release readiness
 
+- **REVIEWED:** The engine release blueprint
+  (`comicsol/.github/workflows/release-native.yml`) requires a signed
+  annotated tag on protected `main`, pinned Blood toolchains with
+  SHA-256 checksums, CycloneDX SBOMs per platform, unified
+  `SHA256SUMS` signed via Cosign keyless OIDC, build-provenance
+  attestation, and an immutable draft release. Studio's only workflow
+  (`tests.yml`) runs with `permissions: contents: read` — no signing,
+  no publish path, matching the no-release rule for this integration.
+- **VERIFIED (engine side, Phase 1):** repeatable packaging
+  (`package` twice, identical `SHA256SUMS`), CycloneDX 1.6 SBOM,
+  RustSec `cargo audit`, and CodeQL all passed on `native/rust-blood`.
 - **NOT TESTED / NOT DONE:** No release tags, signing, or production
   deployment were performed or attempted, per task rules. The release
-  trust-chain blueprint in the engine repository remains unexecuted.
+  trust chain remains unexecuted end-to-end (it requires the protected
+  `main` + signed-tag gates that only maintainers can satisfy).
 - **PARTIAL:** Python remains in Studio for the web/API/provider
   orchestration layer by design; the engine itself is Python-free.
   Remaining Python dependencies are listed in `pyproject.toml` and the

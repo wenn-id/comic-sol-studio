@@ -236,6 +236,7 @@ authorized**, so every provider route below is at most *offline-qualified* or
 - [Provider matrix](providers.md)
 - [WebMCP tool surface](webmcp-tools.md)
 - [Security and privacy](security.md)
+- [Deployment guide](deployment-guide.md)
 - [Deployment](deployment.md)
 - [Container deployment](container-deployment.md)
 - [Rollback and recovery](rollback.md)
