@@ -47,7 +47,7 @@ jobs:
         ref: ${{ steps.engine.outputs.sha }}
         path: .engine
         persist-credentials: false
-    - name: Install pinned build tools and build the native engine
+    - name: Install pinned build tools
       shell: bash
       env:
         BLOOD_ARCHIVE: ${{ matrix.blood_archive }}
@@ -69,6 +69,10 @@ jobs:
           test -x "$blood_bin"
           dirname "$blood_bin" >> "$GITHUB_PATH"
         fi
+    - name: Build the native engine
+      shell: bash
+      run: |
+        set -euo pipefail
         cd .engine/rust/status
         cargo build --locked --bin comic-sol
         mkdir -p "$GITHUB_WORKSPACE/.engine-bin"

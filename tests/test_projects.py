@@ -15,7 +15,7 @@ import unittest
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast, get_type_hints
+from typing import Any, cast, get_type_hints
 from unittest import mock
 from uuid import uuid4
 
@@ -58,7 +58,7 @@ from tests.engine_fixtures import (
 CURRENT_PROJECT_SCHEMA_VERSION = "1.1"
 
 
-def project_manifest(path: Path) -> dict[str, object]:
+def project_manifest(path: Path) -> dict[str, Any]:
     """Read one project manifest file as a plain JSON object."""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -587,7 +587,7 @@ class EngineGatewayContractTests(GatewayFixture):
         candidate["storyPlan"] = json.dumps(story)
         read_started = threading.Event()
         update_finished = threading.Event()
-        outcomes: list[object] = []
+        outcomes: list[tuple[str, object]] = []
         original_call = EngineGateway._call
 
         def blocking_call(gateway_self, op, params=None, **kwargs):
@@ -640,7 +640,9 @@ class EngineGatewayContractTests(GatewayFixture):
             )
         )
         self.assertIsInstance(update_outcome, ProjectSnapshot)
-        self.assertEqual(snapshot.revision + 1, update_outcome.revision)
+        self.assertEqual(
+            snapshot.revision + 1, cast(ProjectSnapshot, update_outcome).revision
+        )
         self.assertEqual(
             story["theme"],
             json.loads((snapshot.root / "plan/story-plan.json").read_text())["theme"],

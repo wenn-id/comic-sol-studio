@@ -437,7 +437,10 @@ def planner_project(test_case: unittest.TestCase) -> tuple[Path, Path]:
     manifest = valid_manifest()
     manifest["project_id"] = project.name
     manifest["status"] = "STORYBOARDED"
-    manifest["input"]["source_sha256"] = hashlib.sha256(
+    manifest_input = manifest["input"]
+    if not isinstance(manifest_input, dict):
+        raise AssertionError("manifest input section is missing")
+    manifest_input["source_sha256"] = hashlib.sha256(
         (project / "source/input.txt").read_bytes()
     ).hexdigest()
     _write_json(project / "project.json", manifest)
