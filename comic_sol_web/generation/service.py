@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import AsyncContextManager, Protocol, cast
 
-from comic_sol_product.cli import _load_engine_module
-
+from comic_sol_web.native_client import (
+    HandoffResultError as _HandoffResultError,
+)
+from comic_sol_web.native_client import (
+    InputResourceLimitError as _InputResourceLimitError,
+)
 from comic_sol_web.assets import AssetError, AssetStore, _png_dimensions_and_decode_size
 from comic_sol_web.auth import SessionPrincipal
 from comic_sol_web.database import Database
@@ -55,11 +61,6 @@ from comic_sol_web.generation.types import (
     ProviderModel,
 )
 from comic_sol_web.migrations import GENERATION_MIGRATIONS, apply_migrations
-
-_handoff = _load_engine_module("handoff")
-_input_limits = _load_engine_module("input_limits")
-_project_io = _load_engine_module("project_io")
-_raster_limits = _load_engine_module("raster_limits")
 
 GenerationUnavailableError = QueueUnavailableError
 GenerationConflictError = QueueConflictError
@@ -108,6 +109,23 @@ class ProjectGenerationBoundary(Protocol):
         expected_revision: int | None = None,
     ) -> object: ...
 
+    def committed_promotion(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        job_id: str,
+        expected_checksum: str,
+    ) -> tuple[Mapping[str, object] | None, int]: ...
+
+    def agent_bindings(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        expected_revision: int,
+    ) -> Mapping[str, object] | None: ...
+
+    def engine_limits(self) -> Mapping[str, object]: ...
+
 
 class GenerationService:
     """Persist generation state and admit provider bytes through WP3 only."""
@@ -134,10 +152,74 @@ class GenerationService:
             raise ValueError("generation staging root must be an existing absolute directory")
         # Validate every existing path component and reject aliases/symlinks at
         # construction. Individual raster names are resolved through the same
-        # canonical containment helper before publication and submission.
-        _project_io.contained_project_path(self._staging_root, ".")
+        # canonical containment checks before publication and submission.
+        try:
+            root_info = self._staging_root.lstat()
+        except OSError as error:
+            raise ValueError(
+                "generation staging root must be an existing absolute directory"
+            ) from error
+        if not stat.S_ISDIR(root_info.st_mode) or stat.S_ISLNK(root_info.st_mode):
+            raise ValueError("generation staging root must be a plain directory")
         self._store = GenerationStore(database, self._staging_root)
+        self._limits = projects.engine_limits()
         self._queue = DurableGenerationQueue(self._store, clock)
+
+    def _limit(self, name: str) -> int:
+        value = self._limits.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise GenerationUnavailableError("native engine limits are invalid")
+        return value
+
+    @staticmethod
+    def _staging_file(name: str) -> Path:
+        """Resolve one flat staging filename without following links."""
+        if (
+            not name
+            or name in {".", ".."}
+            or "/" in name
+            or "\\" in name
+            or (len(name) > 1 and name[1] == ":")
+        ):
+            raise GenerationConflictError("generation staging path is invalid")
+        return Path(name)
+
+    def _staging_path(self, name: str, *, must_exist: bool = True) -> Path:
+        leaf = self._staging_file(name)
+        candidate = self._staging_root / leaf
+        try:
+            info = candidate.lstat()
+        except OSError as error:
+            if must_exist:
+                raise GenerationConflictError("generation staging file is unavailable") from error
+            return candidate
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise GenerationConflictError("generation staging file is invalid")
+        return candidate
+
+    def _write_staging(self, name: str, payload: bytes) -> Path:
+        """Atomically publish one bounded raster into the pinned staging root."""
+        leaf = self._staging_file(name)
+        target = self._staging_root / leaf
+        temporary = self._staging_root / f".{leaf}.{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(temporary, flags, 0o600)
+            try:
+                with os.fdopen(descriptor, "wb") as output:
+                    output.write(payload)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, target)
+            except BaseException:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+        except OSError as error:
+            raise GenerationConflictError("generation staging write failed") from error
+        return target
 
     def _bind_agent_requests(
         self,
@@ -149,13 +231,10 @@ class GenerationService:
         if not requests:
             return requests
         revision = requests[0].project_revision
-        snapshot = self._projects.snapshot(principal, project_id, revision)
-        root = getattr(snapshot, "root", None)
-        if not isinstance(root, Path):
-            raise GenerationConflictError("agent handoff snapshot is invalid")
-        try:
-            manifest = _project_io.read_contained_json(root, "handoff/manifest.json")
-        except FileNotFoundError:
+        bindings = self._projects.agent_bindings(principal, project_id, revision)
+        locked_scope = bindings.get("locked_scope_sha256") if bindings is not None else None
+        descriptors = bindings.get("jobs") if bindings is not None else None
+        if not isinstance(locked_scope, str) or not isinstance(descriptors, Mapping):
             # Protocol test doubles need not materialize engine files. Freeze
             # deterministic fallback digests now so sibling revision rebinding
             # cannot silently change an already-issued package identity.
@@ -172,18 +251,8 @@ class GenerationService:
                 )
             except ProviderError as error:
                 raise GenerationConflictError("agent handoff binding is invalid") from error
-        if not isinstance(manifest, Mapping) or _handoff.validate_handoff_manifest(manifest):
-            raise GenerationConflictError("agent handoff manifest is invalid")
-        locked_scope = manifest.get("locked_scope_sha256")
-        descriptors = manifest.get("jobs")
-        if not isinstance(locked_scope, str) or not isinstance(descriptors, list):
-            raise GenerationConflictError("agent handoff binding is invalid")
         by_job: dict[str, str] = {}
-        for descriptor in descriptors:
-            if not isinstance(descriptor, Mapping):
-                raise GenerationConflictError("agent handoff job binding is invalid")
-            job_id = descriptor.get("job_id")
-            checksum = descriptor.get("sha256")
+        for job_id, checksum in descriptors.items():
             if not isinstance(job_id, str) or not isinstance(checksum, str):
                 raise GenerationConflictError("agent handoff job binding is invalid")
             by_job[job_id] = checksum
@@ -477,14 +546,12 @@ class GenerationService:
         return self._store.receipts(job_id)
 
     def _stage_raster(self, job: GenerationJob, payload: bytes, checksum: str) -> Path:
-        if not payload or len(payload) > _raster_limits.MAX_ENCODED_RASTER_BYTES:
+        if not payload or len(payload) > self._limit("max_encoded_raster_bytes"):
             raise GenerationConflictError("provider raster is outside the allowed byte bound")
         if not payload.startswith(b"\x89PNG\r\n\x1a\n"):
             raise GenerationConflictError("provider raster is not a PNG")
         name = f"generation-{job.job_id}-a{job.attempt_number}-{checksum}.png"
-        path = _project_io.contained_project_path(self._staging_root, name)
-        _project_io.durable_atomic_write(path, payload)
-        return path
+        return self._write_staging(name, payload)
 
     @staticmethod
     def _external_job_id_is_safe(value: str) -> bool:
@@ -754,59 +821,24 @@ class GenerationService:
         principal: SessionPrincipal,
         job: GenerationJob,
     ) -> tuple[int, bool] | None:
-        """Prove that WP3 already retained this job's exact staged raster."""
+        """Prove that the engine already retained this job's exact staged raster."""
         if job.result_checksum is None:
             return None
-        snapshot = self._projects.snapshot(principal, job.project_id)
-        current_revision = getattr(snapshot, "revision", None)
-        root = getattr(snapshot, "root", None)
+        details, current_revision = self._projects.committed_promotion(
+            principal,
+            job.project_id,
+            job.request.job_id,
+            job.result_checksum,
+        )
         if (
-            isinstance(current_revision, bool)
+            details is None
+            or isinstance(current_revision, bool)
             or not isinstance(current_revision, int)
             or current_revision <= job.project_revision
-            or not isinstance(root, Path)
         ):
             return None
-
-        for ordinal in range(1, 4):
-            try:
-                receipt_id = _handoff.attempt_id(
-                    job_id=job.request.job_id,
-                    attempt=ordinal,
-                )
-            except ValueError:
-                return None
-            try:
-                receipt = _project_io.read_contained_json(
-                    root,
-                    f"generation/receipts/{receipt_id}.json",
-                )
-            except FileNotFoundError:
-                continue
-            if not isinstance(receipt, Mapping) or _handoff.validate_generation_receipt(receipt):
-                continue
-            if (
-                receipt.get("outcome") != "success"
-                or receipt.get("job_id") != job.request.job_id
-                or receipt.get("raster_sha256") != job.result_checksum
-            ):
-                continue
-            retained_path = receipt.get("raster_path")
-            if not isinstance(retained_path, str):
-                continue
-            try:
-                retained = _project_io.read_contained_bytes(
-                    root,
-                    retained_path,
-                    max_bytes=_raster_limits.MAX_ENCODED_RASTER_BYTES,
-                )
-            except FileNotFoundError:
-                continue
-            if hashlib.sha256(retained).hexdigest() != job.result_checksum:
-                continue
-            accepted_revision = job.project_revision + 1
-            return accepted_revision, current_revision == accepted_revision
-        return None
+        accepted_revision = job.project_revision + 1
+        return accepted_revision, current_revision == accepted_revision
 
     @staticmethod
     def _canonical_asset_handle(asset_id: str) -> str:
@@ -881,9 +913,9 @@ class GenerationService:
             or handle.byte_size != len(payload)
             or handle.width != width
             or handle.height != height
-            or len(payload) > _raster_limits.MAX_ENCODED_RASTER_BYTES
+            or len(payload) > self._limit("max_encoded_raster_bytes")
             or width * height > self._assets.max_pixels
-            or width * height > _raster_limits.MAX_DECODED_PIXELS
+            or width * height > self._limit("max_decoded_pixels")
             or width != job.request.width
             or height != job.request.height
             or width * job.request.height != height * job.request.width
@@ -996,11 +1028,7 @@ class GenerationService:
             raise GenerationConflictError("generation project revision is stale")
         if job.state is not JobState.VALIDATING or job.staged_raster is None:
             raise GenerationConflictError("generation job has no staged raster")
-        staged = _project_io.contained_project_path(
-            self._staging_root,
-            job.staged_raster.name,
-            must_exist=True,
-        )
+        staged = self._staging_path(job.staged_raster.name)
         token = secrets.token_urlsafe(32)
         now = self._clock()
         with self._store.database.transaction() as connection:
@@ -1056,7 +1084,7 @@ class GenerationService:
                 accepted_revision,
                 rebind_siblings=rebind_siblings,
             )
-        except _handoff.HandoffResultError as error:
+        except _HandoffResultError as error:
             if self._is_raster_validation_error(error):
                 failed = self._fail_invalid_staged_raster(job_id, token)
                 staged.unlink(missing_ok=True)
@@ -1065,7 +1093,7 @@ class GenerationService:
             raise GenerationConflictError(
                 "staged raster conflicts with canonical handoff state"
             ) from error
-        except _input_limits.InputResourceLimitError:
+        except _InputResourceLimitError:
             failed = self._fail_invalid_staged_raster(job_id, token)
             staged.unlink(missing_ok=True)
             return failed

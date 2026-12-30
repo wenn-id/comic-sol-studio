@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import tempfile
 from collections import deque
 from pathlib import Path
@@ -26,6 +28,8 @@ if TYPE_CHECKING:
     from comic_sol_web.projects import ProjectService
 
 _UPLOAD_CHUNK_BYTES = 64 * 1024
+_O_BINARY = getattr(os, "O_BINARY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def _envelope(snapshot: Any) -> dict[str, object]:
@@ -88,11 +92,48 @@ def _resolve_service(source: Any, request: Request) -> ProjectService:
     return source(request) if callable(source) else source
 
 
-async def _stage_archive(upload: UploadFile, destination: Path) -> None:
-    from comic_sol_product.cli import _load_engine_module
+def _archive_bounds(service: Any) -> tuple[str, int]:
+    """Return the native engine's archive suffix and compressed-byte ceiling."""
+    limits = service.engine_limits()
+    max_bytes = limits.get("max_total_compressed_bytes")
+    suffix = getattr(getattr(service, "gateway", None), "archive_suffix", None)
+    if (
+        isinstance(max_bytes, bool)
+        or not isinstance(max_bytes, int)
+        or max_bytes <= 0
+        or not isinstance(suffix, str)
+        or not suffix.startswith(".")
+    ):
+        raise ValueError("native archive policy is invalid")
+    return suffix, max_bytes
 
-    archive_module = _load_engine_module("handoff_archive")
-    max_bytes = archive_module.MAX_TOTAL_COMPRESSED_BYTES
+
+def _read_output_bytes(path: Path, max_bytes: int) -> bytes:
+    """Read one regular output file without following a final symlink."""
+    try:
+        source = os.open(path, os.O_RDONLY | _O_BINARY | _O_NOFOLLOW)
+    except OSError as error:
+        raise ValueError("project export output is unavailable") from error
+    try:
+        info = os.fstat(source)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("project export output is not a regular file")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(source, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("project export output exceeds the byte limit")
+            chunks.append(chunk)
+    finally:
+        os.close(source)
+    return b"".join(chunks)
+
+
+async def _stage_archive(upload: UploadFile, destination: Path, max_bytes: int) -> None:
     total = 0
     with destination.open("xb") as output:
         while True:
@@ -161,17 +202,15 @@ def create_projects_router(service_source: Any) -> APIRouter:
         _require_csrf(request, principal)
         _private_response(response)
         idempotency_key, _expected_revision = _write_headers(request, creation=True)
-        from comic_sol_product.cli import _load_engine_module
-
-        archive_suffix = _load_engine_module("handoff_archive").ARCHIVE_SUFFIX
-        filename = archive.filename or ""
-        if not filename.endswith(archive_suffix):
-            raise HTTPException(status_code=400, detail="unsupported project archive format")
         try:
+            service = _resolve_service(service_source, request)
+            archive_suffix, max_archive_bytes = _archive_bounds(service)
+            filename = archive.filename or ""
+            if not filename.endswith(archive_suffix):
+                raise HTTPException(status_code=400, detail="unsupported project archive format")
             with tempfile.TemporaryDirectory(prefix="comic-sol-web-import-") as temporary:
                 staged = Path(temporary) / f"upload{archive_suffix}"
-                await _stage_archive(archive, staged)
-                service = _resolve_service(service_source, request)
+                await _stage_archive(archive, staged, max_archive_bytes)
                 snapshot = service.import_project(principal, staged, idempotency_key)
                 return _envelope(
                     service.read_plan(principal, snapshot.project_id, snapshot.revision)
@@ -232,14 +271,8 @@ def create_projects_router(service_source: Any) -> APIRouter:
             output = outputs.get(export_format)
             if not isinstance(output, Path):
                 raise ValueError("project export result is invalid")
-            from comic_sol_product.cli import _load_engine_module
-
-            project_io = _load_engine_module("project_io")
-            archive = _load_engine_module("handoff_archive")
-            payload = project_io.read_bytes_nofollow(
-                output,
-                max_bytes=archive.MAX_TOTAL_COMPRESSED_BYTES,
-            )
+            _archive_suffix, max_archive_bytes = _archive_bounds(service)
+            payload = _read_output_bytes(output, max_archive_bytes)
             if len(export_key_order) == export_key_order.maxlen:
                 used_export_keys.discard(export_key_order.popleft())
             export_key_order.append(replay_key)
