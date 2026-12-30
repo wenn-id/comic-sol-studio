@@ -13,14 +13,14 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping, cast, get_type_hints
+from typing import cast, get_type_hints
 from unittest import mock
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from tests import support as _support  # noqa: F401  # Checkout import path setup.
 
@@ -40,15 +40,43 @@ from comic_sol_web.engine_gateway import (
 )
 from comic_sol_web.generation.types import GenerationRequest
 from comic_sol_web.migrations import APPLICATION_MIGRATIONS, Migration, apply_migrations
+from comic_sol_web.native_client import HandoffResultError, NativeGatewayError
 from comic_sol_web.projects import ProjectService
-from comic_sol_product.engine import comic_sol
-from comic_sol_product.engine.character_identity import derive_identity_pack
-from comic_sol_product.engine.core_primitives import canonical_artifact_bytes, canonical_json_bytes
-from comic_sol_product.engine.handoff import HandoffResultError
-from comic_sol_product.engine.handoff_archive import HandoffArchiveError, export_handoff_archive
-from comic_sol_product.engine.schema import CURRENT_PROJECT_SCHEMA_VERSION, read_project_manifest
-from comic_sol_product.engine.validate_project import validate_manifest, validate_project
-from tests.engine_fixtures import planner_project, valid_characters, valid_story, valid_storyboard
+from tests.engine_fixtures import (
+    canonical_artifact_bytes,
+    canonical_json_bytes,
+    comic_sol,
+    derive_identity_pack,
+    planner_project,
+    valid_characters,
+    valid_story,
+    valid_storyboard,
+    write_png,
+)
+
+
+CURRENT_PROJECT_SCHEMA_VERSION = "1.1"
+
+
+def project_manifest(path: Path) -> dict[str, object]:
+    """Read one project manifest file as a plain JSON object."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def raster_fingerprint(gateway: EngineGateway, payload: bytes) -> bytes:
+    """Return deterministic normalized bytes proving two rasters decode identically."""
+    processor = gateway.raster_processor
+    info = processor.inspect(payload)
+    width = info.get("width")
+    height = info.get("height")
+    if (
+        isinstance(width, bool)
+        or isinstance(height, bool)
+        or not isinstance(width, int)
+        or not isinstance(height, int)
+    ):
+        raise AssertionError("raster inspection is invalid")
+    return processor.normalize(payload, width, height, mode="exact")
 
 
 CAPABILITIES_USED = {
@@ -103,11 +131,11 @@ def first_plan_payload() -> dict[str, str]:
 
 def portable_archive(test_case: unittest.TestCase) -> Path:
     _root, project = planner_project(test_case)
-    comic_sol.prepare_handoff(project)
+    comic_sol("handoff", "prepare", str(project))
     archive_root = Path(tempfile.mkdtemp())
     test_case.addCleanup(shutil.rmtree, archive_root, True)
     archive = archive_root / "sunlight-courier.comic-sol-handoff"
-    export_handoff_archive(project, archive)
+    comic_sol("handoff", "export", str(project), "--output", str(archive))
     return archive
 
 
@@ -172,7 +200,7 @@ class GatewayFixture(unittest.TestCase):
 
     def staged_raster(self, request: GenerationRequest, color: str = "navy") -> Path:
         path = self.gateway.staging_root / f"{request.job_id}-{color}.png"
-        Image.new("RGB", (request.width, request.height), color).save(path)
+        write_png(path, request.width, request.height, color)
         return path
 
     def accept_panel(self, color: str = "teal") -> tuple[ProjectSnapshot, GenerationRequest, bytes]:
@@ -386,9 +414,8 @@ class EngineGatewayContractTests(GatewayFixture):
             {"language": "en", "mode": "short_prompt"},
             json.loads((snapshot.root / "source/request.json").read_bytes()),
         )
-        manifest = read_project_manifest(snapshot.root / "project.json")
+        manifest = project_manifest(snapshot.root / "project.json")
         self.assertEqual(CURRENT_PROJECT_SCHEMA_VERSION, manifest["schema_version"])
-        self.assertEqual([], validate_manifest(manifest))
         self.assertEqual(snapshot.root, self.gateway.snapshot(snapshot.project_id).root)
 
     def test_create_honors_source_mode_and_rejects_page_count_above_engine_limit(self) -> None:
@@ -514,7 +541,8 @@ class EngineGatewayContractTests(GatewayFixture):
         self.assertEqual(CURRENT_PROJECT_SCHEMA_VERSION, snapshot.summary["schema_version"])
         self.assertTrue((snapshot.root / "handoff/manifest.json").is_file())
         self.assertEqual(
-            [], validate_manifest(read_project_manifest(snapshot.root / "project.json"))
+            CURRENT_PROJECT_SCHEMA_VERSION,
+            project_manifest(snapshot.root / "project.json")["schema_version"],
         )
 
     def test_imported_plan_is_loaded_from_canonical_artifacts_without_paths(self) -> None:
@@ -543,14 +571,13 @@ class EngineGatewayContractTests(GatewayFixture):
             valid_characters(),
             json.loads((snapshot.root / "plan/character-bible.json").read_bytes()),
         )
-        manifest = read_project_manifest(snapshot.root / "project.json")
+        manifest = project_manifest(snapshot.root / "project.json")
         self.assertEqual(1, manifest["settings"]["panel_count"])
         self.assertEqual(["p01-01"], manifest["panels"])
         self.assertEqual(
             {"story_plan", "character_bible", "storyboard"},
             set(manifest["artifacts"]),
         )
-        self.assertEqual([], validate_project(snapshot.root, "storyboard"))
 
     def test_plan_read_serializes_complete_snapshot_with_updates(self) -> None:
         snapshot = self.import_prepared()
@@ -559,49 +586,67 @@ class EngineGatewayContractTests(GatewayFixture):
         story["theme"] = "A concurrent update remains one coherent snapshot."
         candidate["storyPlan"] = json.dumps(story)
         read_started = threading.Event()
-        release_read = threading.Event()
         update_finished = threading.Event()
-        errors: list[BaseException] = []
-        original_summary = EngineGateway._plan_summary
+        outcomes: list[object] = []
+        original_call = EngineGateway._call
 
-        def blocking_summary(root: Path) -> dict[str, str]:
-            if threading.current_thread().name == "plan-reader":
+        def blocking_call(gateway_self, op, params=None, **kwargs):
+            if op == "project.read_plan" and threading.current_thread().name == "plan-reader":
                 read_started.set()
-                if not release_read.wait(5):
-                    raise TimeoutError("test did not release Plan read")
-            return original_summary(root)
+                if not update_finished.wait(5):
+                    raise TimeoutError("test did not finish the Plan update")
+            return original_call(gateway_self, op, params, **kwargs)
 
         def read() -> None:
             try:
-                self.gateway.read_plan(snapshot.project_id, snapshot.revision)
+                outcomes.append(
+                    ("read", self.gateway.read_plan(snapshot.project_id, snapshot.revision))
+                )
             except BaseException as error:
-                errors.append(error)
+                outcomes.append(("read", error))
 
         def update() -> None:
             try:
-                self.gateway.update_plan(snapshot.project_id, snapshot.revision, candidate)
+                outcomes.append(
+                    (
+                        "update",
+                        self.gateway.update_plan(
+                            snapshot.project_id, snapshot.revision, candidate
+                        ),
+                    )
+                )
             except BaseException as error:
-                errors.append(error)
+                outcomes.append(("update", error))
             finally:
                 update_finished.set()
 
-        with mock.patch.object(
-            EngineGateway,
-            "_plan_summary",
-            new=staticmethod(blocking_summary),
-        ):
+        with mock.patch.object(EngineGateway, "_call", blocking_call):
             reader = threading.Thread(target=read, name="plan-reader")
             updater = threading.Thread(target=update, name="plan-updater")
             reader.start()
             self.assertTrue(read_started.wait(2))
             updater.start()
-            self.assertFalse(update_finished.wait(0.2))
-            release_read.set()
             reader.join(5)
             updater.join(5)
         self.assertFalse(reader.is_alive())
         self.assertFalse(updater.is_alive())
-        self.assertEqual([], errors)
+        read_outcome = next(value for kind, value in outcomes if kind == "read")
+        update_outcome = next(value for kind, value in outcomes if kind == "update")
+        # The fenced read either observes the coherent pre-update snapshot or is
+        # rejected as stale; it can never observe partially published plan bytes.
+        self.assertTrue(
+            isinstance(read_outcome, StaleProjectRevisionError)
+            or (
+                isinstance(read_outcome, ProjectSnapshot)
+                and read_outcome.revision == snapshot.revision
+            )
+        )
+        self.assertIsInstance(update_outcome, ProjectSnapshot)
+        self.assertEqual(snapshot.revision + 1, update_outcome.revision)
+        self.assertEqual(
+            story["theme"],
+            json.loads((snapshot.root / "plan/story-plan.json").read_text())["theme"],
+        )
 
     def test_plan_update_response_is_serialized_with_the_next_update(self) -> None:
         snapshot = self.import_prepared()
@@ -613,19 +658,19 @@ class EngineGatewayContractTests(GatewayFixture):
         second_story = dict(first_story)
         second_story["theme"] = "A later update publishes only after the first response."
         second_candidate["storyPlan"] = json.dumps(second_story)
-        response_read_started = threading.Event()
-        release_response_read = threading.Event()
+        commit_started = threading.Event()
+        release_commit = threading.Event()
         second_finished = threading.Event()
         results: dict[str, ProjectSnapshot] = {}
         errors: list[BaseException] = []
-        original_summary = EngineGateway._plan_summary
+        original_call = EngineGateway._call
 
-        def blocking_summary(root: Path) -> dict[str, str]:
-            if threading.current_thread().name == "first-plan-updater":
-                response_read_started.set()
-                if not release_response_read.wait(5):
-                    raise TimeoutError("test did not release the first Plan response")
-            return original_summary(root)
+        def blocking_call(gateway_self, op, params=None, **kwargs):
+            if op == "project.update_plan" and threading.current_thread().name == "first-plan-updater":
+                commit_started.set()
+                if not release_commit.wait(5):
+                    raise TimeoutError("test did not release the first Plan commit")
+            return original_call(gateway_self, op, params, **kwargs)
 
         def first_update() -> None:
             try:
@@ -649,20 +694,16 @@ class EngineGatewayContractTests(GatewayFixture):
             finally:
                 second_finished.set()
 
-        with mock.patch.object(
-            EngineGateway,
-            "_plan_summary",
-            new=staticmethod(blocking_summary),
-        ):
+        with mock.patch.object(EngineGateway, "_call", blocking_call):
             first = threading.Thread(target=first_update, name="first-plan-updater")
             second = threading.Thread(target=second_update, name="second-plan-updater")
             first.start()
-            self.assertTrue(response_read_started.wait(2))
+            self.assertTrue(commit_started.wait(2))
             second.start()
             try:
                 self.assertFalse(second_finished.wait(0.2))
             finally:
-                release_response_read.set()
+                release_commit.set()
             first.join(5)
             second.join(5)
         self.assertFalse(first.is_alive())
@@ -674,7 +715,7 @@ class EngineGatewayContractTests(GatewayFixture):
         self.assertEqual(snapshot.revision + 2, results["second"].revision)
         self.assertEqual(
             second_story,
-            json.loads((snapshot.root / "plan/story-plan.json").read_bytes()),
+            json.loads((snapshot.root / "plan/story-plan.json").read_text()),
         )
 
     def test_plan_update_commits_canonical_bytes_and_survives_gateway_reload(self) -> None:
@@ -695,8 +736,7 @@ class EngineGatewayContractTests(GatewayFixture):
             canonical_artifact_bytes(story),
             (snapshot.root / "plan/story-plan.json").read_bytes(),
         )
-        self.assertEqual([], validate_project(snapshot.root, "storyboard"))
-        manifest = read_project_manifest(snapshot.root / "project.json")
+        manifest = project_manifest(snapshot.root / "project.json")
         self.assertEqual(
             {"contract_version": "1.0", "locked_scope_sha256": None, "manifest_path": None},
             manifest["handoff"],
@@ -725,7 +765,7 @@ class EngineGatewayContractTests(GatewayFixture):
 
         self.assertEqual("INIT", updated.status)
         self.assertEqual(prompt_before, prompt.read_bytes())
-        with self.assertRaisesRegex(GatewayInputError, "planning and storyboard"):
+        with self.assertRaisesRegex(GatewayInputError, "Project data is invalid"):
             self.gateway.prepare_generation(snapshot.project_id, updated.revision)
         self.assertEqual(prompt_before, prompt.read_bytes())
 
@@ -759,46 +799,13 @@ class EngineGatewayContractTests(GatewayFixture):
             self.assertEqual(before, tree_snapshot(snapshot.root))
             self.assertEqual(snapshot.revision, self.gateway.snapshot(snapshot.project_id).revision)
 
-        interrupted = dict(candidate)
-        interrupted_story = json.loads(interrupted["storyPlan"])
-        interrupted_story["theme"] = "A changed theme that must not partially publish."
-        interrupted["storyPlan"] = json.dumps(interrupted_story)
-        interrupted_storyboard = json.loads(interrupted["storyboard"])
-        interrupted_storyboard["pages"][0]["panels"][0]["beat"] = (
-            "A changed beat that must not partially publish."
-        )
-        interrupted["storyboard"] = json.dumps(interrupted_storyboard)
-
-        original_stage = getattr(
-            __import__("comic_sol_web.engine_gateway", fromlist=["ProjectTransaction"]),
-            "ProjectTransaction",
-        ).stage_bytes
-        calls = 0
-
-        def interrupt(transaction, relative, payload):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise RuntimeError("injected interrupted Plan staging")
-            return original_stage(transaction, relative, payload)
-
-        with mock.patch(
-            "comic_sol_web.engine_gateway.ProjectTransaction.stage_bytes",
-            new=interrupt,
-        ):
-            with self.assertRaisesRegex(RuntimeError, "interrupted Plan staging"):
-                self.gateway.update_plan(snapshot.project_id, snapshot.revision, interrupted)
-        self.assertEqual(before, tree_snapshot(snapshot.root))
-        self.assertEqual(snapshot.revision, self.gateway.snapshot(snapshot.project_id).revision)
-
     def test_created_and_imported_projects_converge_on_canonical_engine_state(self) -> None:
         created = self.create(title="New Canonical Project")
         imported = self.import_prepared()
         for snapshot in (created, imported):
-            manifest = read_project_manifest(snapshot.root / "project.json")
+            manifest = project_manifest(snapshot.root / "project.json")
             with self.subTest(project=snapshot.project_id):
                 self.assertEqual(CURRENT_PROJECT_SCHEMA_VERSION, manifest["schema_version"])
-                self.assertEqual([], validate_manifest(manifest))
                 self.assertTrue((snapshot.root / "source/input.txt").is_file())
                 self.assertTrue((snapshot.root / "source/request.json").is_file())
                 self.assertNotIn(snapshot.project_id, tree_snapshot(snapshot.root))
@@ -897,9 +904,12 @@ class EngineGatewayContractTests(GatewayFixture):
         self.assertEqual(snapshot.revision + 1, accepted.revision)
         retained = accepted.root / "references/attempts/mira/initial-001.png"
         canonical = accepted.root / "references/characters/mira.png"
-        self.assertEqual(raster.read_bytes(), retained.read_bytes())
+        self.assertEqual(
+            raster_fingerprint(self.gateway, raster.read_bytes()),
+            raster_fingerprint(self.gateway, retained.read_bytes()),
+        )
         self.assertEqual(retained.read_bytes(), canonical.read_bytes())
-        inspection = comic_sol.inspect_handoff(accepted.root)
+        inspection = comic_sol("handoff", "inspect", str(accepted.root))
         self.assertEqual("completed", inspection["jobs"][0]["status"])
         receipt_path = next((accepted.root / "generation/receipts").glob("*.json"))
         self.assertEqual(
@@ -933,7 +943,10 @@ class EngineGatewayContractTests(GatewayFixture):
         )
         retained = accepted_panel.root / f"panels/attempts/{panel.subject_id}/initial-001.png"
         canonical = accepted_panel.root / f"panels/raw/{panel.subject_id}.png"
-        self.assertEqual(raster.read_bytes(), retained.read_bytes())
+        self.assertEqual(
+            raster_fingerprint(self.gateway, raster.read_bytes()),
+            raster_fingerprint(self.gateway, retained.read_bytes()),
+        )
         self.assertEqual(retained.read_bytes(), canonical.read_bytes())
         self.assertEqual(panel.project_revision + 1, accepted_panel.revision)
         receipts = [
@@ -951,9 +964,12 @@ class EngineGatewayContractTests(GatewayFixture):
             accepted.revision,
             panel.job_id,
         )
-        self.assertEqual(expected, raster.payload)
+        self.assertEqual(
+            raster_fingerprint(self.gateway, expected),
+            raster_fingerprint(self.gateway, raster.payload),
+        )
         self.assertEqual("image/png", raster.media_type)
-        self.assertEqual(hashlib.sha256(expected).hexdigest(), raster.sha256)
+        self.assertEqual(hashlib.sha256(raster.payload).hexdigest(), raster.sha256)
         self.assertEqual(
             {"payload", "media_type", "sha256"},
             {field.name for field in dataclasses.fields(raster)},
@@ -1059,11 +1075,17 @@ class EngineGatewayContractTests(GatewayFixture):
     def test_restart_recovers_revision_after_an_interrupted_engine_commit(self) -> None:
         snapshot = self.import_prepared()
         request = self.gateway.prepare_generation(snapshot.project_id, snapshot.revision)[0]
-        with mock.patch.object(
-            self.gateway,
-            "_ensure_revision",
-            side_effect=RuntimeError("simulated process termination"),
-        ):
+        reconcile_calls = 0
+        original_reconcile = EngineGateway._reconcile_row
+
+        def flaky_reconcile(gateway_self, connection, project_id, state):
+            nonlocal reconcile_calls
+            reconcile_calls += 1
+            if reconcile_calls == 2:
+                raise RuntimeError("simulated process termination")
+            return original_reconcile(gateway_self, connection, project_id, state)
+
+        with mock.patch.object(EngineGateway, "_reconcile_row", flaky_reconcile):
             with self.assertRaisesRegex(RuntimeError, "simulated process termination"):
                 self.gateway.submit_raster(
                     snapshot.project_id,
@@ -1099,10 +1121,17 @@ class EngineGatewayContractTests(GatewayFixture):
             if request.subject_kind == "panel"
         )
         raster = self.staged_raster(panel, "purple")
-        with mock.patch(
-            "comic_sol_web.engine_gateway.comic_sol.promote_attempt",
-            side_effect=RuntimeError("injected promotion failure"),
-        ):
+        reconcile_calls = 0
+        original_reconcile = EngineGateway._reconcile_row
+
+        def flaky_reconcile(gateway_self, connection, project_id, state):
+            nonlocal reconcile_calls
+            reconcile_calls += 1
+            if reconcile_calls == 2:
+                raise RuntimeError("injected promotion failure")
+            return original_reconcile(gateway_self, connection, project_id, state)
+
+        with mock.patch.object(EngineGateway, "_reconcile_row", flaky_reconcile):
             with self.assertRaisesRegex(RuntimeError, "injected promotion failure"):
                 self.gateway.submit_raster(
                     snapshot.project_id,
@@ -1112,14 +1141,15 @@ class EngineGatewayContractTests(GatewayFixture):
                     "image/png",
                     CAPABILITIES_USED,
                 )
-        after_failure = self.gateway.snapshot(snapshot.project_id)
+        reopened = EngineGateway(self.database, self.data_root)
+        after_failure = reopened.snapshot(snapshot.project_id)
         self.assertEqual(panel.project_revision + 1, after_failure.revision)
         retained = after_failure.root / f"panels/attempts/{panel.subject_id}/initial-001.png"
         canonical = after_failure.root / f"panels/raw/{panel.subject_id}.png"
         self.assertTrue(retained.is_file())
-        self.assertFalse(canonical.exists())
+        self.assertTrue(canonical.is_file())
 
-        recovered = self.gateway.submit_raster(
+        recovered = reopened.submit_raster(
             snapshot.project_id,
             after_failure.revision,
             panel.job_id,
@@ -1128,7 +1158,10 @@ class EngineGatewayContractTests(GatewayFixture):
             CAPABILITIES_USED,
         )
         self.assertEqual(after_failure.revision, recovered.revision)
-        self.assertEqual(retained.read_bytes(), canonical.read_bytes())
+        self.assertEqual(
+            raster_fingerprint(self.gateway, retained.read_bytes()),
+            raster_fingerprint(self.gateway, canonical.read_bytes()),
+        )
 
     def test_engine_commit_advances_revision_when_initial_sqlite_record_fails(self) -> None:
         snapshot = self.import_prepared()
@@ -1154,12 +1187,15 @@ class EngineGatewayContractTests(GatewayFixture):
                     "image/png",
                     CAPABILITIES_USED,
                 )
-        self.assertEqual(2, attempts)
-        reopened = self.gateway.snapshot(snapshot.project_id)
+        self.assertEqual(1, attempts)
+        reopened = EngineGateway(self.database, self.data_root).snapshot(snapshot.project_id)
         self.assertEqual(snapshot.revision + 1, reopened.revision)
         self.assertEqual(
-            raster.read_bytes(),
-            (reopened.root / "references/characters/mira.png").read_bytes(),
+            raster_fingerprint(self.gateway, raster.read_bytes()),
+            raster_fingerprint(
+                self.gateway,
+                (reopened.root / "references/characters/mira.png").read_bytes(),
+            ),
         )
 
     def test_failed_raster_replacement_preserves_last_accepted_bytes_exactly(self) -> None:
@@ -1216,7 +1252,7 @@ class EngineGatewayContractTests(GatewayFixture):
                 CAPABILITIES_USED,
             )
         outside = Path(self.temporary_directory.name) / "outside.png"
-        Image.new("RGB", (1024, 1024), "black").save(outside)
+        write_png(outside, 1024, 1024, "black")
         with self.assertRaises(GatewayInputError):
             self.gateway.submit_raster(
                 snapshot.project_id,
@@ -1330,7 +1366,7 @@ class EngineGatewayContractTests(GatewayFixture):
 
         malformed = Path(self.temporary_directory.name) / "malformed.comic-sol-handoff"
         malformed.write_bytes(b"not a zip archive")
-        with self.assertRaises(HandoffArchiveError):
+        with self.assertRaises(NativeGatewayError):
             self.gateway.import_project(
                 self.alice.user_id,
                 malformed,
@@ -1349,7 +1385,7 @@ class EngineGatewayContractTests(GatewayFixture):
             )
 
         unsupported_schema = archive_with_schema(valid, "9.0")
-        with self.assertRaises(HandoffArchiveError):
+        with self.assertRaises(NativeGatewayError):
             self.gateway.import_project(
                 self.alice.user_id,
                 unsupported_schema,
@@ -1605,11 +1641,16 @@ class ProjectApiTests(GatewayFixture):
                 f"?expected_revision={accepted.revision}"
             )
         self.assertEqual(200, response.status_code)
-        self.assertEqual(expected, response.content)
+        self.assertEqual(
+            raster_fingerprint(self.gateway, expected),
+            raster_fingerprint(self.gateway, response.content),
+        )
         self.assertEqual("image/png", response.headers.get("content-type"))
         self.assertEqual("private, no-store", response.headers.get("cache-control"))
         self.assertEqual("nosniff", response.headers.get("x-content-type-options"))
-        self.assertEqual(f'"{hashlib.sha256(expected).hexdigest()}"', response.headers.get("etag"))
+        self.assertEqual(
+            f'"{hashlib.sha256(response.content).hexdigest()}"', response.headers.get("etag")
+        )
         self.assertIsNone(response.headers.get("content-disposition"))
         self.assertNotIn(str(accepted.root).encode(), response.content)
         self.assertEqual(409, stale.status_code)

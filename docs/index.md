@@ -217,7 +217,7 @@ authorized**, so every provider route below is at most *offline-qualified* or
 
 - The WebMCP client surface is exactly **five read tools and nine write
   tools** (see [WebMCP tool surface](webmcp-tools.md)).
-- The local MCP surface remains **exactly 17 `comic_*` tools**; WP17 does not
+- The local MCP surface remains **exactly 18 `comic_*` tools**; WP17 does not
   change it.
 - The hosted server never opens a connection to a user's `localhost`. Local
   assets reach Studio only through page-owned handles or agent-native handoff —

@@ -134,7 +134,7 @@ def _generation_service(request: Request) -> object:
     active_agent_capabilities = request.app.state.agent_image_capabilities
     from comic_sol_web.generation.providers import http as provider_http
 
-    provider_http.configure_raster_processor(gateway.raster_processor)
+    provider_http.configure_raster_processor(getattr(gateway, "raster_processor", None))
     providers: list[ProviderAdapter]
     providers = [AgentProvider(active_agent_capabilities)]
     if "openai" in config.hosted_secret_references:

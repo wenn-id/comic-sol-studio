@@ -345,7 +345,13 @@ class RasterProcessor:
         self._client = client
         self._staging_root = staging_root
 
+    @property
+    def data_root(self) -> Path:
+        """The native gateway root this processor is bound to."""
+        return self._client.data_root
+
     def _stage(self, content: bytes, suffix: str) -> tuple[str, Path]:
+        self._staging_root.mkdir(parents=True, exist_ok=True)
         for _attempt in range(8):
             name = f"{self._client.staging_name()}{suffix}"
             path = self._staging_root / name

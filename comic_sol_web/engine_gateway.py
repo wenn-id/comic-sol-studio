@@ -36,6 +36,7 @@ from comic_sol_web.native_client import (
     HandoffResultError,
     InputResourceLimitError,
     NativeClient,
+    NativeGatewayError,
     NativeUnavailableError,
     RasterProcessor,
 )
@@ -757,13 +758,18 @@ class EngineGateway:
         expected_revision: int,
         plan: Mapping[str, object],
     ) -> ProjectSnapshot:
-        data, revision, root = self._mutation(
-            project_id,
-            expected_revision,
-            "project.update_plan",
-            {"plan": dict(plan)},
-            timeout=120.0,
-        )
+        try:
+            data, revision, root = self._mutation(
+                project_id,
+                expected_revision,
+                "project.update_plan",
+                {"plan": dict(plan)},
+                timeout=120.0,
+            )
+        except NativeGatewayError as error:
+            if error.category == "invalid-data":
+                raise GatewayInputError(error.message) from error
+            raise
         native_plan = data.get("plan")
         if not isinstance(native_plan, dict):
             raise GatewayError("native gateway response is invalid")
@@ -854,13 +860,18 @@ class EngineGateway:
     def prepare_generation(
         self, project_id: str, expected_revision: int
     ) -> tuple[GenerationRequest, ...]:
-        data, revision, root = self._mutation(
-            project_id,
-            expected_revision,
-            "handoff.prepare",
-            {},
-            timeout=300.0,
-        )
+        try:
+            data, revision, root = self._mutation(
+                project_id,
+                expected_revision,
+                "handoff.prepare",
+                {},
+                timeout=300.0,
+            )
+        except NativeGatewayError as error:
+            if error.category in {"invalid-data", "invalid-request"}:
+                raise GatewayInputError(error.message) from error
+            raise
         ready = data.get("ready_requests")
         if not isinstance(ready, list):
             raise GatewayError("native gateway response is invalid")
@@ -936,17 +947,22 @@ class EngineGateway:
         row, storage_name, _root = self._row_parts(project_id)
         self._check_revision(cast(int, row["revision"]), expected_revision)
         staging_name = f"accepted-{secrets.token_hex(16)}.png"
-        data = self._data(
-            self._call(
-                "handoff.accepted_raster",
-                {
-                    "storage_name": storage_name,
-                    "job_id": job_id,
-                    "staging_output": staging_name,
-                },
-                timeout=300.0,
+        try:
+            data = self._data(
+                self._call(
+                    "handoff.accepted_raster",
+                    {
+                        "storage_name": storage_name,
+                        "job_id": job_id,
+                        "staging_output": staging_name,
+                    },
+                    timeout=300.0,
+                )
             )
-        )
+        except NativeUnavailableError:
+            raise
+        except NativeGatewayError as error:
+            raise ProjectUnavailableError("accepted raster unavailable") from error
         digest = data.get("sha256")
         if not isinstance(digest, str):
             raise GatewayError("accepted raster digest binding is invalid")
@@ -1019,23 +1035,35 @@ class EngineGateway:
             raise GatewayError("staged review raster is invalid")
         return payload
 
+    @staticmethod
+    def _input_boundary_error(error: NativeGatewayError) -> GatewayInputError:
+        """Map canonical invalid-data rejections to the public input error."""
+        return GatewayInputError(error.message)
+
     def panel_review_input(
         self, project_id: str, expected_revision: int, panel_id: str
     ) -> VisualReviewRequest:
         row, storage_name, _root = self._row_parts(project_id)
         self._check_revision(cast(int, row["revision"]), expected_revision)
         staging_name = self._staging_output_name()
-        data = self._data(
-            self._call(
-                "review.panel_input",
-                {
-                    "storage_name": storage_name,
-                    "panel_id": panel_id,
-                    "staging_output": staging_name,
-                },
-                timeout=120.0,
+        try:
+            data = self._data(
+                self._call(
+                    "review.panel_input",
+                    {
+                        "storage_name": storage_name,
+                        "panel_id": panel_id,
+                        "staging_output": staging_name,
+                    },
+                    timeout=120.0,
+                )
             )
-        )
+        except NativeUnavailableError:
+            raise
+        except (HandoffResultError, InputResourceLimitError):
+            raise
+        except NativeGatewayError as error:
+            raise self._input_boundary_error(error) from error
         raster = self._read_staged(staging_name)
         context = data.get("context")
         check_ids = data.get("check_ids")
@@ -1068,13 +1096,20 @@ class EngineGateway:
         return self._snapshot_from_native(project_id, revision, root, data)
 
     def prepare_pages(self, project_id: str, expected_revision: int) -> ProjectSnapshot:
-        data, revision, root = self._mutation(
-            project_id,
-            expected_revision,
-            "pages.prepare",
-            {},
-            timeout=600.0,
-        )
+        try:
+            data, revision, root = self._mutation(
+                project_id,
+                expected_revision,
+                "pages.prepare",
+                {},
+                timeout=600.0,
+            )
+        except NativeUnavailableError:
+            raise
+        except (HandoffResultError, InputResourceLimitError):
+            raise
+        except NativeGatewayError as error:
+            raise self._input_boundary_error(error) from error
         return self._snapshot_from_native(project_id, revision, root, data)
 
     def page_review_input(
@@ -1083,21 +1118,31 @@ class EngineGateway:
         row, storage_name, _root = self._row_parts(project_id)
         self._check_revision(cast(int, row["revision"]), expected_revision)
         staging_name = self._staging_output_name()
-        data = self._data(
-            self._call(
-                "review.page_input",
-                {
-                    "storage_name": storage_name,
-                    "page_number": page_number,
-                    "staging_output": staging_name,
-                },
-                timeout=120.0,
+        try:
+            data = self._data(
+                self._call(
+                    "review.page_input",
+                    {
+                        "storage_name": storage_name,
+                        "page_number": page_number,
+                        "staging_output": staging_name,
+                    },
+                    timeout=120.0,
+                )
             )
-        )
+        except NativeUnavailableError:
+            raise
+        except (HandoffResultError, InputResourceLimitError):
+            raise
+        except NativeGatewayError as error:
+            raise self._input_boundary_error(error) from error
         raster = self._read_staged(staging_name)
         subject_id = data.get("subject_id")
         check_ids = data.get("subjective_check_ids")
-        context = {key: value for key, value in data.items() if key != "staging_output"}
+        context = {
+            "project_id": project_id,
+            **{key: value for key, value in data.items() if key != "staging_output"},
+        }
         if not isinstance(subject_id, str) or not isinstance(check_ids, list):
             raise GatewayError("native gateway response is invalid")
         return VisualReviewRequest(
@@ -1122,13 +1167,20 @@ class EngineGateway:
         return self._snapshot_from_native(project_id, revision, root, data)
 
     def finalize(self, project_id: str, expected_revision: int) -> tuple[ProjectSnapshot, Path]:
-        data, revision, root = self._mutation(
-            project_id,
-            expected_revision,
-            "project.finalize",
-            {},
-            timeout=600.0,
-        )
+        try:
+            data, revision, root = self._mutation(
+                project_id,
+                expected_revision,
+                "project.finalize",
+                {},
+                timeout=600.0,
+            )
+        except NativeUnavailableError:
+            raise
+        except (HandoffResultError, InputResourceLimitError):
+            raise
+        except NativeGatewayError as error:
+            raise self._input_boundary_error(error) from error
         relative = data.get("pdf_relative_path")
         if not isinstance(relative, str):
             raise GatewayError("native gateway response is invalid")

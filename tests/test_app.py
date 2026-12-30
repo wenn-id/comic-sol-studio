@@ -394,7 +394,14 @@ class WebApplicationTests(unittest.TestCase):
                 gateway=SimpleNamespace(
                     database=Database(root / "application.sqlite3"),
                     staging_root=staging_root,
-                )
+                ),
+                engine_limits=lambda: {
+                    "max_encoded_raster_bytes": 128 * 1024 * 1024,
+                    "max_decoded_pixels": 1600 * 2400 * 16,
+                    "max_json_bytes": 2 * 1024 * 1024,
+                    "max_source_bytes": 200 * 1024,
+                    "max_total_compressed_bytes": 512 * 1024 * 1024,
+                },
             )
             request = SimpleNamespace(app=enabled)
             with patch("comic_sol_web.app._project_service", return_value=projects):
@@ -486,7 +493,14 @@ class WebApplicationTests(unittest.TestCase):
                 gateway=SimpleNamespace(
                     database=Database(root / "application.sqlite3"),
                     staging_root=staging_root,
-                )
+                ),
+                engine_limits=lambda: {
+                    "max_encoded_raster_bytes": 128 * 1024 * 1024,
+                    "max_decoded_pixels": 1600 * 2400 * 16,
+                    "max_json_bytes": 2 * 1024 * 1024,
+                    "max_source_bytes": 200 * 1024,
+                    "max_total_compressed_bytes": 512 * 1024 * 1024,
+                },
             )
             state = SimpleNamespace(
                 web_config=config,
@@ -602,17 +616,21 @@ class WebApplicationTests(unittest.TestCase):
                 engine_gateway.EngineGateway,
                 app.state.projects.gateway.__class__,
             )
-            self.assertEqual(
-                "comic_sol_product.engine.comic_sol",
-                engine_gateway.comic_sol.__name__,
+            self.assertIs(
+                engine_gateway.NativeClient,
+                app.state.projects.gateway.client.__class__,
             )
 
-    def test_web_declares_the_exact_canonical_root_engine_version(self):
-        from comic_sol_product import __version__ as root_version
-
-        web_project = Path(__file__).resolve().parents[1] / "pyproject.toml"
-        metadata = tomllib.loads(web_project.read_text(encoding="utf-8"))["project"]
-        self.assertIn(f"comic-sol=={root_version}", metadata["dependencies"])
+    def test_web_pins_the_native_engine_commit_without_a_wheel_dependency(self):
+        web_project = Path(__file__).resolve().parents[1]
+        pinned = (web_project / "ENGINE_COMMIT").read_text(encoding="utf-8").strip()
+        self.assertRegex(pinned, r"^[0-9a-f]{40}$")
+        metadata = tomllib.loads(
+            (web_project / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]
+        self.assertFalse(
+            any(dependency.startswith("comic-sol==") for dependency in metadata["dependencies"])
+        )
 
     def test_clean_installed_wheels_resolve_the_bundled_engine_outside_checkout(self):
         code = """
@@ -647,17 +665,10 @@ with TemporaryDirectory() as temporary:
         if name.startswith(("scripts", "comic_sol_product", "PIL", "provider", "providers"))
     }
     assert forbidden == set(), forbidden
-import PIL
 import comic_sol_web.engine_gateway as gateway
-import comic_sol_product
-from comic_sol_product.cli import _load_engine_module
-engine = _load_engine_module("comic_sol")
-assert engine.__name__ == "comic_sol_product.engine.comic_sol"
-assert gateway.comic_sol is engine
-assert version("comic-sol") == comic_sol_product.__version__
+assert gateway.NativeClient is not None
 assert version("comic-sol-web") == "0.1.0"
-assert "site-packages" in Path(engine.__file__).as_posix()
-print(engine.__name__)
+print(gateway.NativeClient.__name__)
 """
         with tempfile.TemporaryDirectory() as temporary:
             completed = subprocess.run(
@@ -673,7 +684,7 @@ print(engine.__name__)
             f"stdout={completed.stdout!r}\nstderr={completed.stderr!r}",
         )
         self.assertEqual(
-            "comic_sol_product.engine.comic_sol",
+            "NativeClient",
             completed.stdout.strip(),
         )
 
@@ -686,11 +697,11 @@ print(engine.__name__)
             "ENGINE_COMMIT",
             "repository: wenn-id/comicsol",
             "ref: ${{ steps.engine.outputs.sha }}",
+            "rustup toolchain install 1.101.0",
+            "cargo build --locked --bin comic-sol",
+            "COMIC_SOL_BIN=",
             "requirements/locks/web-${{ matrix.lock }}-x86_64.txt",
-            ".engine/requirements/locks/base-${{ matrix.lock }}-x86_64.txt",
-            "python -m build --no-isolation --wheel -o dist",
-            "python -m pip install --no-deps --force-reinstall dist/comic_sol-*.whl",
-            "python -m build --no-isolation --wheel -o dist",
+            'python -m build --no-isolation --wheel -o dist',
             "python -m pip install --no-deps --force-reinstall dist/comic_sol_web-*.whl",
             "rm -rf .engine",
             'python -m unittest discover -s tests -p "test_*.py" -v',

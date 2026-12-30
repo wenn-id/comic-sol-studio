@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 
 from tests import support as _support  # noqa: F401  # Checkout import path setup.
 
-from comic_sol_product.cli import _load_engine_module
 from comic_sol_web.api.approvals import create_approvals_router
 from comic_sol_web.api.generation import _consume_queue, create_generation_router
 from comic_sol_web.assets import AssetStore
@@ -57,6 +56,7 @@ from comic_sol_web.generation.types import (
     JobState,
 )
 from comic_sol_web.migrations import GENERATION_MIGRATIONS, apply_migrations
+from comic_sol_web.native_client import HandoffResultError, InputResourceLimitError
 
 
 PNG = (
@@ -381,6 +381,7 @@ class FakeProjects:
         self.after_accept: Callable[[], None] | None = None
         self.submissions: list[tuple[Path, bytes]] = []
         self.accepted_raster: bytes | None = None
+        self.accepted_checksums: dict[str, str] = {}
 
     def prepare_generation(
         self,
@@ -420,20 +421,43 @@ class FakeProjects:
             self.promotion_conflict_once = False
             raise StaleProjectRevisionError(expected_revision, expected_revision + 1)
         if self.raster_rejection == "handoff":
-            handoff = _load_engine_module("handoff")
-            raise handoff.HandoffResultError(["result raster: must be a readable PNG"])
+            raise HandoffResultError(
+                {
+                    "error": {
+                        "code": "CS-HANDOFF-003",
+                        "category": "handoff",
+                        "message": "result raster: must be a readable PNG",
+                        "issues": ["result raster: must be a readable PNG"],
+                    }
+                }
+            )
         if self.raster_rejection == "resource-limit":
-            input_limits = _load_engine_module("input_limits")
-            raise input_limits.InputResourceLimitError("decoded raster pixel limit")
+            raise InputResourceLimitError(
+                {
+                    "error": {
+                        "code": "CS-SEC-002",
+                        "category": "resource-limit",
+                        "message": "decoded raster pixel limit",
+                    }
+                }
+            )
         if self.raster_rejection == "handoff-state":
-            handoff = _load_engine_module("handoff")
-            raise handoff.HandoffResultError(["job is completed and cannot accept a result"])
+            raise HandoffResultError(
+                {
+                    "error": {
+                        "code": "CS-HANDOFF-003",
+                        "category": "handoff",
+                        "message": "job is completed and cannot accept a result",
+                        "issues": ["job is completed and cannot accept a result"],
+                    }
+                }
+            )
         if media_type != "image/png" or capabilities_used != CAPABILITIES_USED:
             raise ValueError("invalid staged raster")
         payload = raster.read_bytes()
         self.submissions.append((raster, payload))
         self.accepted_raster = payload
-        self._record_canonical_acceptance(job_id, payload)
+        self.accepted_checksums[job_id] = hashlib.sha256(payload).hexdigest()
         self.revision += 1
         if self.after_accept is not None:
             self.after_accept()
@@ -443,36 +467,37 @@ class FakeProjects:
             {"revision": self.revision, "root": self.project_root},
         )()
 
-    def _record_canonical_acceptance(self, job_id: str, payload: bytes) -> None:
-        if len(job_id) != 64 or any(character not in "0123456789abcdef" for character in job_id):
-            return
-        handoff = _load_engine_module("handoff")
-        raster_relative = "panels/attempts/p01-01/initial-001.png"
-        raster = self.project_root / raster_relative
-        raster.parent.mkdir(parents=True, exist_ok=True)
-        raster.write_bytes(payload)
-        receipt = handoff.build_generation_receipt(
-            attempt_id=handoff.attempt_id(job_id=job_id, attempt=1),
-            job_id=job_id,
-            job_sha256="a" * 64,
-            raster_path=raster_relative,
-            raster_sha256=hashlib.sha256(payload).hexdigest(),
-            executor_kind="external-tool",
-            executor_id="comic-sol-web",
-            provider=None,
-            model=None,
-            capabilities_used=CAPABILITIES_USED,
-            outcome="success",
-            category="accepted",
-        )
-        receipt_path = (
-            self.project_root / "generation" / "receipts" / f"{receipt['attempt_id']}.json"
-        )
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_path.write_text(
-            json.dumps(receipt, sort_keys=True, separators=(",", ":")),
-            encoding="utf-8",
-        )
+    def committed_promotion(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        job_id: str,
+        expected_checksum: str,
+    ) -> tuple[Mapping[str, object] | None, int]:
+        if principal.user_id != self.owner_id or project_id != self.project_id:
+            raise ValueError("project unavailable")
+        if self.accepted_checksums.get(job_id) != expected_checksum:
+            return None, self.revision
+        return {"job_id": job_id, "raster_sha256": expected_checksum}, self.revision
+
+    def agent_bindings(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        expected_revision: int,
+    ) -> Mapping[str, object] | None:
+        if principal.user_id != self.owner_id or project_id != self.project_id:
+            raise ValueError("project unavailable")
+        return None
+
+    def engine_limits(self) -> Mapping[str, object]:
+        return {
+            "max_encoded_raster_bytes": 128 * 1024 * 1024,
+            "max_decoded_pixels": 1600 * 2400 * 16,
+            "max_json_bytes": 2 * 1024 * 1024,
+            "max_source_bytes": 200 * 1024,
+            "max_total_compressed_bytes": 512 * 1024 * 1024,
+        }
 
     def snapshot(
         self,

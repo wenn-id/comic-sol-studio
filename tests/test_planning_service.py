@@ -91,9 +91,9 @@ class PlanningServiceTests(GatewayFixture):
         with self.assertRaises(StaleProjectRevisionError):
             self.projects.planning_input(self.alice, self.created.project_id, 2)
         source = self.created.root / "source/input.txt"
-        with patch("comic_sol_web.engine_gateway.read_contained_bytes", return_value=b"\xff"):
-            with self.assertRaises(ValueError):
-                self.projects.planning_input(self.alice, self.created.project_id, 1)
+        source.write_bytes(b"\xff")
+        with self.assertRaises(ValueError):
+            self.projects.planning_input(self.alice, self.created.project_id, 1)
         self.assertTrue(source.is_file())
 
     def test_invalid_first_plan_is_repaired_once_and_published_atomically(self):

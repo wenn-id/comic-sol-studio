@@ -23,18 +23,6 @@ if importlib.util.find_spec("comic_sol_web") is None:  # pragma: no cover - chec
     sys.path.insert(0, str(WEB_ROOT))
 
 
-def engine_source(name: str) -> Path:
-    """Return the installed Comic Sol engine module source file for `name`.
-
-    Studio installs the engine as the `comic-sol` wheel, which bundles the
-    engine modules under `comic_sol_product.engine`.
-    """
-    spec = importlib.util.find_spec("comic_sol_product.engine")
-    if spec is None or spec.origin is None:  # pragma: no cover - misconfigured env
-        raise RuntimeError("the comic-sol engine wheel is not installed")
-    return Path(spec.origin).resolve().parent / f"{name}.py"
-
-
 # Test-only values. They are syntactically valid secrets and carry no meaning
 # outside this suite; the Web distribution never invents a development secret.
 SESSION_SECRET = "test-session-secret-000000000000000000000000"

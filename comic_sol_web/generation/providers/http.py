@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from comic_sol_web.native_client import ProviderRasterError
+from comic_sol_web.native_client import NativeGatewayError, ProviderRasterError
 
 from ..types import ErrorCategory
 from .base import ProviderError
@@ -29,6 +30,8 @@ _O_BINARY = getattr(os, "O_BINARY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT on Windows
 _raster_processor: "RasterProcessor | None" = None
+_default_processor: "RasterProcessor | None" = None
+_default_processor_lock = threading.Lock()
 
 
 def configure_raster_processor(processor: "RasterProcessor | None") -> None:
@@ -38,9 +41,27 @@ def configure_raster_processor(processor: "RasterProcessor | None") -> None:
 
 
 def _processor() -> "RasterProcessor":
-    if _raster_processor is None:
-        raise ProviderError(ErrorCategory.PROVIDER_ERROR)
-    return _raster_processor
+    global _default_processor
+    configured = _raster_processor
+    if configured is not None and configured.data_root.is_dir():
+        return configured
+    if _default_processor is None:
+        with _default_processor_lock:
+            if _default_processor is None:
+                import atexit
+                import tempfile
+
+                from comic_sol_web.native_client import NativeClient, RasterProcessor
+
+                root = Path(tempfile.mkdtemp(prefix="comic-sol-raster-"))
+                try:
+                    client = NativeClient(NativeClient.resolve_binary(), root)
+                except NativeGatewayError as error:
+                    raise ProviderError(ErrorCategory.PROVIDER_ERROR) from error
+                processor = RasterProcessor(client, root / "staging")
+                _default_processor = processor
+                atexit.register(client.close)
+    return _default_processor
 
 
 @dataclass(frozen=True)
