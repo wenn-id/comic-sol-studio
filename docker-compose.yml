@@ -1,0 +1,42 @@
+# Comic Sol Studio — local container deployment.
+#
+# Secrets are read from the environment / a local .env file; never commit
+# real values. See docs/container-deployment.md.
+services:
+  studio:
+    build:
+      context: .
+      args:
+        TARGETARCH: ${TARGETARCH:-amd64}
+    image: comic-sol-studio:local
+    container_name: comic-sol-studio
+    restart: unless-stopped
+    ports:
+      # Loopback-only publish: the host reverse proxy is the only ingress.
+      - "127.0.0.1:8765:8765"
+    environment:
+      COMIC_SOL_WEB_DATA_ROOT: /data
+      COMIC_SOL_WEB_HOST: 0.0.0.0
+      COMIC_SOL_WEB_CONTAINER_BIND: "1"
+      COMIC_SOL_WEB_SESSION_SECRET: ${COMIC_SOL_WEB_SESSION_SECRET:-}
+      COMIC_SOL_WEB_ENCRYPTION_SECRET: ${COMIC_SOL_WEB_ENCRYPTION_SECRET:-}
+      # Provider credentials are passed through only when set locally.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - comic-sol-data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2.0"
+        reservations:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  comic-sol-data:

@@ -1,0 +1,16 @@
+.git
+.github
+docs
+tests
+tools
+evidence
+build
+dist
+*.egg-info
+__pycache__
+.pytest_cache
+.env
+.env.*
+!.env.example
+engine/*
+!engine/comic-sol

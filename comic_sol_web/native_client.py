@@ -156,7 +156,8 @@ class NativeClient:
             stderr=subprocess.DEVNULL,
         )
         self._process = process
-        self._lines = queue.Queue()
+        lines: queue.Queue[bytes | None] = queue.Queue()
+        self._lines = lines
         stdout = process.stdout
         assert stdout is not None
 
@@ -166,11 +167,11 @@ class NativeClient:
                     line = stdout.readline(MAX_FRAME_BYTES + 2)
                     if not line:
                         break
-                    self._lines.put(line)
+                    lines.put(line)
             except (OSError, ValueError):
                 pass
             finally:
-                self._lines.put(None)
+                lines.put(None)
 
         self._reader = threading.Thread(target=pump, daemon=True)
         self._reader.start()

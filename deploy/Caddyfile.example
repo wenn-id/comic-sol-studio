@@ -1,0 +1,18 @@
+# Caddy reverse-proxy example for Comic Sol Studio.
+# Terminate TLS at Caddy; Studio itself only ever binds the container
+# loopback publish (127.0.0.1:8765). Replace the hostname and review the
+# security headers for your deployment before use.
+
+studio.example.com {
+	reverse_proxy 127.0.0.1:8765 {
+		# Studio is a single-user local tool: keep request bodies bounded
+		# and do not buffer large raster uploads in the proxy.
+		flush_interval -1
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}

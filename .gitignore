@@ -36,3 +36,6 @@ coverage-html/
 
 # Vercel CLI link metadata
 .vercel
+
+# Local native engine binary for container builds (never commit)
+engine/
