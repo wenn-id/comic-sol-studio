@@ -106,8 +106,8 @@ def main() -> None:
 
     raster_path = gateway.staging_root / f"bench-{secrets.token_hex(8)}.png"
     raster_path.write_bytes(png_bytes(64, 64))
-    submit_ms: dict[str, float] | None = None
-    accept_ms: dict[str, float] | None = None
+    submit_ms: dict[str, object] | None = None
+    accept_ms: dict[str, object] | None = None
     if requests:
         job_id = requests[0].job_id
 

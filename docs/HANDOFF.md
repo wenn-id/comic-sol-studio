@@ -12,7 +12,16 @@ verified commit `407bf3aef08b34c2cb6c2fc866b8982658558de1`).
   -s tests` with `COMIC_SOL_BIN` pointing at the native binary).
 - `ruff check` and `mypy` clean.
 - Commits: `a48b672` (gateway migration), `c085060` (test-suite
-  migration), plus deployment/hardening commits on this branch.
+  migration), `e0c54a2` (deployment/hardening), `d3ebb39` (ruff
+  format), `82c47a9` + `23de088` (CI fixes: Blood PATH step split,
+  mypy test typing, Windows MAX_PATH `CARGO_TARGET_DIR`).
+- Draft PR: https://github.com/wenn-id/comic-sol-studio/pull/13
+  (never merge to main).
+- Browser verification: real Google Chrome via Playwright against
+  `python -m comic_sol_web` — app boot, `/api/auth/local-session`
+  bootstrap, project creation through the start-view form, server-side
+  persistence (`GET /api/projects/current`), and reload restore all
+  PASS. Screenshots/evidence in `/tmp/browser-evidence/` (ephemeral).
 
 ## Key files
 
@@ -53,6 +62,9 @@ COMIC_SOL_BIN=... PYTHONPATH=. /tmp/studio-venv/bin/python tools/benchmark_gatew
 4. amd64 container image path (`--require-hashes` install) untested
    locally.
 5. No live-provider verification (no credentials used, by design).
+6. `python -m comic_sol_web` honors `COMIC_SOL_WEB_PORT` (added for
+   verification); `/` is 404 by design — the SPA entry point is
+   `/static/index.html`.
 
 ## Next steps
 

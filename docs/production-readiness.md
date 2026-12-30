@@ -26,9 +26,11 @@ native engine migration. Statuses: **VERIFIED**, **PARTIAL**,
 - **VERIFIED:** Import/export of `.comic-sol-handoff` archives,
   idempotent creation, stale-revision fencing, owner isolation, and
   workflow pause/resume semantics via the existing API contracts.
-- **PARTIAL:** Browser-level (Playwright) verification was not added;
-  coverage is HTTP/API-level through FastAPI `TestClient` plus the
-  existing static-asset tests. The UI itself is unchanged.
+- **VERIFIED:** Browser-level smoke in real Google Chrome (Playwright,
+  system Chrome, loopback-only): SPA boot at `/static/index.html`,
+  local-session bootstrap, project creation via the start-view form,
+  server-side persistence, and reload restore. UI code is unchanged;
+  deeper flows remain covered at HTTP level by `TestClient` suites.
 - **NOT TESTED:** Live paid provider calls (OpenAI/xAI/etc.) — no
   credentials were used, per task constraints.
 
