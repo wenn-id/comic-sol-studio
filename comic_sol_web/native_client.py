@@ -195,6 +195,12 @@ class NativeClient:
                 process.wait(timeout=5)
             except subprocess.SubprocessError:
                 pass
+        for stream in (process.stdin, process.stdout):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
 
     def _restart(self) -> None:
         process = self._process
