@@ -746,6 +746,7 @@ class EngineGatewayContractTests(GatewayFixture):
             manifest["handoff"],
         )
         reopened = EngineGateway(self.database, self.data_root)
+        self.addCleanup(reopened.close)
         persisted = reopened.read_plan(snapshot.project_id, updated.revision)
         self.assertEqual(
             plan_payload(snapshot.root),
@@ -1101,6 +1102,7 @@ class EngineGatewayContractTests(GatewayFixture):
                 )
 
         reopened = EngineGateway(self.database, self.data_root)
+        self.addCleanup(reopened.close)
         recovered = reopened.snapshot(snapshot.project_id)
         self.assertEqual(snapshot.revision + 1, recovered.revision)
         with self.assertRaises(StaleProjectRevisionError):
@@ -1146,6 +1148,7 @@ class EngineGatewayContractTests(GatewayFixture):
                     CAPABILITIES_USED,
                 )
         reopened = EngineGateway(self.database, self.data_root)
+        self.addCleanup(reopened.close)
         after_failure = reopened.snapshot(snapshot.project_id)
         self.assertEqual(panel.project_revision + 1, after_failure.revision)
         retained = after_failure.root / f"panels/attempts/{panel.subject_id}/initial-001.png"
@@ -1192,7 +1195,9 @@ class EngineGatewayContractTests(GatewayFixture):
                     CAPABILITIES_USED,
                 )
         self.assertEqual(1, attempts)
-        reopened = EngineGateway(self.database, self.data_root).snapshot(snapshot.project_id)
+        reopened_gateway = EngineGateway(self.database, self.data_root)
+        self.addCleanup(reopened_gateway.close)
+        reopened = reopened_gateway.snapshot(snapshot.project_id)
         self.assertEqual(snapshot.revision + 1, reopened.revision)
         self.assertEqual(
             raster_fingerprint(self.gateway, raster.read_bytes()),
@@ -1334,6 +1339,7 @@ class EngineGatewayContractTests(GatewayFixture):
         other_database = Database(other_root / "application.sqlite3")
         apply_migrations(other_database, PROJECT_MIGRATIONS)
         other = EngineGateway(other_database, other_root)
+        self.addCleanup(other.close)
         reopened = other.import_project(
             "other-owner",
             outputs["archive"],
@@ -1396,6 +1402,31 @@ class EngineGatewayContractTests(GatewayFixture):
                 idempotency_key(),
             )
         self.assertEqual([], list(self.gateway.projects_root.iterdir()))
+
+    def test_allocate_container_requires_alphanumeric_first_character(self) -> None:
+        tokens = iter(
+            [
+                "-AbCdEf0123456789AbCdEf012345678",
+                "_AbCdEf0123456789AbCdEf012345678",
+                "A1bCdEf0123456789AbCdEf012345678",
+            ]
+        )
+        with mock.patch(
+            "comic_sol_web.engine_gateway.secrets.token_urlsafe",
+            side_effect=lambda _n: next(tokens),
+        ):
+            project_id, container, identity = self.gateway._allocate_container()
+        try:
+            self.assertEqual("A1bCdEf0123456789AbCdEf012345678", project_id)
+            self.assertTrue(project_id[0].isascii() and project_id[0].isalnum())
+        finally:
+            self.gateway._cleanup_container(container, identity)
+
+    def test_gateway_spawns_native_process_lazily_on_first_call(self) -> None:
+        self.assertIsNone(self.gateway.client._process)
+        meta = self.gateway.client.meta()
+        self.assertIsInstance(meta, dict)
+        self.assertIsNotNone(self.gateway.client._process)
 
 
 class FakeAuth:

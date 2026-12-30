@@ -148,8 +148,9 @@ class EngineGateway:
         binary = NativeClient.resolve_binary()
         NativeClient.probe(binary)
         self._client = NativeClient(binary, self.data_root)
-        # ``studio.meta`` spawns the engine process; resolve it lazily so
-        # database-only consumers (auth, migrations) never start it.
+        # ``NativeClient`` spawns on first call and ``studio.meta`` resolves
+        # lazily so database-only consumers (auth, migrations) never start the
+        # child process.
         self._meta: Mapping[str, object] | None = None
         self._project_locks: dict[str, threading.RLock] = {}
         self._project_locks_guard = threading.Lock()
@@ -351,8 +352,12 @@ class EngineGateway:
             raise ProjectUnavailableError("project unavailable")
 
     def _allocate_container(self) -> tuple[str, Path, tuple[int, int]]:
-        for _attempt in range(16):
+        for _attempt in range(64):
             project_id = secrets.token_urlsafe(24)
+            # Downstream identifier validators (generation store, agent
+            # handoff, assets API) require an alphanumeric first character.
+            if not (project_id[0].isascii() and project_id[0].isalnum()):
+                continue
             container = self._contained(self.projects_root, project_id)
             try:
                 container.mkdir(mode=0o700)

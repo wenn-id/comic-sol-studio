@@ -811,27 +811,30 @@ class ApprovalMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             data_root = Path(temporary) / "application-data"
             gateway = EngineGateway.open(data_root)
-            ProviderSwitchApprovals(gateway.database)
-            self.assertEqual((), apply_migrations(gateway.database, APPROVAL_MIGRATIONS))
-            with gateway.database.read() as connection:
-                versions = tuple(
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT version FROM schema_migrations ORDER BY version"
+            try:
+                ProviderSwitchApprovals(gateway.database)
+                self.assertEqual((), apply_migrations(gateway.database, APPROVAL_MIGRATIONS))
+                with gateway.database.read() as connection:
+                    versions = tuple(
+                        row[0]
+                        for row in connection.execute(
+                            "SELECT version FROM schema_migrations ORDER BY version"
+                        )
                     )
-                )
-                tables = {
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT name FROM sqlite_master WHERE type = 'table'"
-                    )
-                }
-            self.assertEqual(tuple(range(1, 9)), versions)
-            self.assertIn("generation_jobs", tables)
-            self.assertIn("generation_attempts", tables)
-            self.assertIn("generation_receipts", tables)
-            self.assertIn("provider_switch_proposals", tables)
-            self.assertIn("provider_switch_decisions", tables)
+                    tables = {
+                        row[0]
+                        for row in connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        )
+                    }
+                self.assertEqual(tuple(range(1, 9)), versions)
+                self.assertIn("generation_jobs", tables)
+                self.assertIn("generation_attempts", tables)
+                self.assertIn("generation_receipts", tables)
+                self.assertIn("provider_switch_proposals", tables)
+                self.assertIn("provider_switch_decisions", tables)
+            finally:
+                gateway.close()
 
     def test_legacy_generation_version_six_database_upgrades_without_error(self) -> None:
         # A database initialized before the numbering fix recorded the generation

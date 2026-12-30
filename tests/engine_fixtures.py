@@ -108,6 +108,8 @@ def mcp_tool_names() -> tuple[str, ...]:
         finally:
             process.kill()
             process.wait(timeout=10)
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def canonical_json_bytes(value: object) -> bytes:
@@ -361,10 +363,7 @@ def valid_storyboard() -> dict[str, object]:
 
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    path.write_bytes(canonical_artifact_bytes(value))
 
 
 def png_bytes(width: int, height: int, color: str = "navy") -> bytes:

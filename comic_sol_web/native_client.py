@@ -14,19 +14,39 @@ always observe either a complete response envelope or a raised error.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import queue
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
+import weakref
 from pathlib import Path
 from typing import Mapping
 
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 DEFAULT_REQUEST_TIMEOUT = 300.0
 META_CACHE_ATTR = "_native_meta"
+
+_LIVE_CLIENTS: weakref.WeakSet["NativeClient"] = weakref.WeakSet()
+_LIVE_CLIENTS_LOCK = threading.Lock()
+
+
+def _close_live_clients() -> None:
+    """Close open gateway processes before interpreter finalization freezes daemon threads."""
+    with _LIVE_CLIENTS_LOCK:
+        clients = list(_LIVE_CLIENTS)
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_live_clients)
 
 
 class NativeGatewayError(ValueError):
@@ -94,7 +114,8 @@ class NativeClient:
         self._process: subprocess.Popen[bytes] | None = None
         self._lines: queue.Queue[bytes | None] = queue.Queue()
         self._reader: threading.Thread | None = None
-        self._spawn()
+        with _LIVE_CLIENTS_LOCK:
+            _LIVE_CLIENTS.add(self)
 
     @staticmethod
     def resolve_binary() -> Path:
@@ -176,7 +197,11 @@ class NativeClient:
         self._reader = threading.Thread(target=pump, daemon=True)
         self._reader.start()
 
-    def _terminate(self, process: subprocess.Popen[bytes] | None) -> None:
+    def _terminate(
+        self,
+        process: subprocess.Popen[bytes] | None,
+        reader: threading.Thread | None = None,
+    ) -> None:
         if process is None:
             return
         try:
@@ -195,17 +220,24 @@ class NativeClient:
                 process.wait(timeout=5)
             except subprocess.SubprocessError:
                 pass
-        for stream in (process.stdin, process.stdout):
+        # During interpreter finalization, daemon reader threads may still hold
+        # the BufferedReader lock on process.stdout; closing stdout there triggers
+        # CPython's fatal _enter_buffered_busy abort.
+        if sys.is_finalizing():
+            return
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=2.0)
+        if reader is None or not reader.is_alive():
             try:
-                if stream is not None:
-                    stream.close()
-            except OSError:
+                if process.stdout is not None:
+                    process.stdout.close()
+            except (OSError, ValueError):
                 pass
 
     def _restart(self) -> None:
-        process = self._process
-        self._process = None
-        self._terminate(process)
+        process, self._process = self._process, None
+        reader, self._reader = self._reader, None
+        self._terminate(process, reader)
         self._spawn()
 
     def call(
@@ -233,6 +265,8 @@ class NativeClient:
                 }
             )
         with self._lock:
+            if self._process is None:
+                self._spawn()
             for attempt in (0, 1):
                 try:
                     return self._round_trip(frame, request_id, timeout)
@@ -327,20 +361,23 @@ class NativeClient:
         return f"studio-{secrets.token_hex(16)}"
 
     def close(self) -> None:
-        process = self._process
-        self._process = None
-        self._terminate(process)
+        process, self._process = self._process, None
+        reader, self._reader = self._reader, None
+        self._terminate(process, reader)
 
     def __del__(self) -> None:
         # Best-effort cleanup for callers that drop the client without an
         # explicit close: never let a collected client orphan the engine.
         try:
             process = getattr(self, "_process", None)
+            reader = getattr(self, "_reader", None)
+            self._process = None
+            self._reader = None
         except Exception:
             return
         if process is not None:
             try:
-                self._terminate(process)
+                self._terminate(process, reader)
             except Exception:
                 pass
 

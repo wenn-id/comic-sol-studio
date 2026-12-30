@@ -313,6 +313,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         storyboard["pages"][0]["panels"][0].update(characters=[], text=[])
         storyboard_path.write_bytes(canonical_artifact_bytes(storyboard))
         comic_sol("skill", "reference-strategy", str(snapshot.root), "--plan")
+        self.gateway.close()
         self.gateway = EngineGateway.open(self.data_root)
         self.service = ProjectService(self.gateway)
         current = self.service.snapshot(self.alice, snapshot.project_id)
@@ -342,6 +343,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         with mock.patch.object(EngineGateway, "_reconcile_row", flaky_reconcile):
             with self.assertRaises(RuntimeError):
                 self.service.prepare_pages(self.alice, snapshot.project_id, snapshot.revision)
+        self.gateway.close()
         self.gateway = EngineGateway.open(self.data_root)
         self.service = ProjectService(self.gateway)
         updated = self.service.snapshot(self.alice, snapshot.project_id)
