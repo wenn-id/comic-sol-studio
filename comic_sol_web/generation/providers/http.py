@@ -53,7 +53,9 @@ def _processor() -> "RasterProcessor":
 
                 from comic_sol_web.native_client import NativeClient, RasterProcessor
 
-                root = Path(tempfile.mkdtemp(prefix="comic-sol-raster-"))
+                # Resolve platform aliases (macOS /var -> /private/var): the
+                # native engine refuses gateway roots with symlinked parts.
+                root = Path(tempfile.mkdtemp(prefix="comic-sol-raster-")).resolve()
                 try:
                     client = NativeClient(NativeClient.resolve_binary(), root)
                 except NativeGatewayError as error:

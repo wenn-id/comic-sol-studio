@@ -127,10 +127,13 @@ class WiredAppFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
-        self.data_root = Path(self.temporary_directory.name) / "web-data"
+        # Resolve platform aliases (macOS /var -> /private/var): the native
+        # engine refuses data roots with symlinked components (CS-SEC-001).
+        self.data_root = Path(self.temporary_directory.name).resolve() / "web-data"
         self.database = Database(self.data_root / "application.sqlite3")
         apply_migrations(self.database, PROJECT_MIGRATIONS)
         self.gateway = EngineGateway(self.database, self.data_root)
+        self.addCleanup(lambda: self.gateway.close())
         self.projects = ProjectService(self.gateway)
         self.assets = AssetStore(self.database, self.data_root)
         self.clock_value = 1_000
@@ -187,7 +190,7 @@ class WiredAppFixture(unittest.TestCase):
 
         project = self.planner_project()
         comic_sol("handoff", "prepare", str(project))
-        archive_root = Path(tempfile.mkdtemp())
+        archive_root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, archive_root, True)
         archive = archive_root / "golden.comic-sol-handoff"
         comic_sol("handoff", "export", str(project), "--output", str(archive))

@@ -148,7 +148,9 @@ class EngineGateway:
         binary = NativeClient.resolve_binary()
         NativeClient.probe(binary)
         self._client = NativeClient(binary, self.data_root)
-        self._meta = self._client.meta()
+        # ``studio.meta`` spawns the engine process; resolve it lazily so
+        # database-only consumers (auth, migrations) never start it.
+        self._meta: Mapping[str, object] | None = None
         self._project_locks: dict[str, threading.RLock] = {}
         self._project_locks_guard = threading.Lock()
         self._recover_revisions()
@@ -173,11 +175,15 @@ class EngineGateway:
     @property
     def meta(self) -> Mapping[str, object]:
         """Cached ``studio.meta`` payload (limits, check IDs, archive suffix)."""
-        return self._meta
+        meta = self._meta
+        if meta is None:
+            meta = self._client.meta()
+            self._meta = meta
+        return meta
 
     @property
     def archive_suffix(self) -> str:
-        suffix = self._meta.get("archive_suffix")
+        suffix = self.meta.get("archive_suffix")
         if not isinstance(suffix, str) or not suffix:
             raise GatewayError("native gateway metadata is invalid")
         return suffix

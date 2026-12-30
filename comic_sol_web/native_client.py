@@ -325,6 +325,19 @@ class NativeClient:
         self._process = None
         self._terminate(process)
 
+    def __del__(self) -> None:
+        # Best-effort cleanup for callers that drop the client without an
+        # explicit close: never let a collected client orphan the engine.
+        try:
+            process = getattr(self, "_process", None)
+        except Exception:
+            return
+        if process is not None:
+            try:
+                self._terminate(process)
+            except Exception:
+                pass
+
     def __enter__(self) -> "NativeClient":
         return self
 

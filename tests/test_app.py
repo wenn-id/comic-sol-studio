@@ -158,6 +158,11 @@ class WebApplicationTests(unittest.TestCase):
                 self.assertEqual(200, client.post("/api/auth/local-session").status_code)
                 no_key_options = client.get("/api/generation/options")
             self.assertEqual([], no_key_options.json()["options"])
+            for built_app in (app, no_key_app):
+                service = getattr(built_app.state, "projects", None)
+                gateway = getattr(service, "gateway", None)
+                if gateway is not None:
+                    gateway.close()
 
     def test_health_does_not_import_provider_or_engine_network_code(self):
         from comic_sol_web.app import create_app
@@ -620,6 +625,7 @@ class WebApplicationTests(unittest.TestCase):
                 engine_gateway.NativeClient,
                 app.state.projects.gateway.client.__class__,
             )
+            app.state.projects.gateway.close()
 
     def test_web_pins_the_native_engine_commit_without_a_wheel_dependency(self):
         web_project = Path(__file__).resolve().parents[1]

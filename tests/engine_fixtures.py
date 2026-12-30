@@ -66,7 +66,7 @@ def mcp_tool_names() -> tuple[str, ...]:
 
     with tempfile.TemporaryDirectory() as temporary:
         process = subprocess.Popen(
-            [str(comic_sol_binary()), "mcp", "--root", temporary],
+            [str(comic_sol_binary()), "mcp", "--root", str(Path(temporary).resolve())],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -409,7 +409,9 @@ def planner_project(test_case: unittest.TestCase) -> tuple[Path, Path]:
     """Create a STORYBOARDED one-page planner project; return (root, project)."""
     temporary = tempfile.TemporaryDirectory()
     test_case.addCleanup(temporary.cleanup)
-    root = Path(temporary.name)
+    # Resolve platform aliases (macOS /var -> /private/var): the native
+    # engine refuses project paths with symlinked components (CS-SEC-001).
+    root = Path(temporary.name).resolve()
     output_root = root / "output"
     output_root.mkdir()
     source = root / "source.txt"

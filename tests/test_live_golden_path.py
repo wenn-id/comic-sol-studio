@@ -116,6 +116,7 @@ class LiveGoldenPathTests(unittest.TestCase):
             self.client.close()
         app = create_app(WebConfig.local_from_env({"COMIC_SOL_WEB_DATA_ROOT": str(self.data_root)}))
         gateway = EngineGateway.open(self.data_root)
+        self.addCleanup(gateway.close)
         projects = ProjectService(gateway)
         assets = AssetStore(gateway.database, self.data_root)
         credentials = FakeCredentials()

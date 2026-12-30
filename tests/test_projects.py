@@ -132,7 +132,7 @@ def first_plan_payload() -> dict[str, str]:
 def portable_archive(test_case: unittest.TestCase) -> Path:
     _root, project = planner_project(test_case)
     comic_sol("handoff", "prepare", str(project))
-    archive_root = Path(tempfile.mkdtemp())
+    archive_root = Path(tempfile.mkdtemp()).resolve()
     test_case.addCleanup(shutil.rmtree, archive_root, True)
     archive = archive_root / "sunlight-courier.comic-sol-handoff"
     comic_sol("handoff", "export", str(project), "--output", str(archive))
@@ -175,6 +175,9 @@ class GatewayFixture(unittest.TestCase):
         self.database = Database(self.data_root / "application.sqlite3")
         apply_migrations(self.database, PROJECT_MIGRATIONS)
         self.gateway = EngineGateway(self.database, self.data_root)
+        # Late-bound: tests may rebind self.gateway; always close the current
+        # one before the temporary data root is removed (Windows file locks).
+        self.addCleanup(lambda: self.gateway.close())
         self.service = ProjectService(self.gateway)
         self.alice = SessionPrincipal("alice-id", "alice")
         self.bob = SessionPrincipal("bob-id", "bob")

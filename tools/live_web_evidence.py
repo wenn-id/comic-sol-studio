@@ -56,7 +56,7 @@ def _native() -> tuple[Any, Any]:
     """Lazily bind one ``comic-sol studio`` gateway for evidence validation."""
     global _NATIVE_ROOT, _NATIVE_CLIENT, _NATIVE_RASTER
     if _NATIVE_CLIENT is None:
-        root = Path(tempfile.mkdtemp(prefix="comic-sol-evidence-"))
+        root = Path(tempfile.mkdtemp(prefix="comic-sol-evidence-")).resolve()
         (root / "staging").mkdir()
         client = NativeClient(NativeClient.resolve_binary(), root)
         _NATIVE_ROOT = root

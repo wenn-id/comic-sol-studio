@@ -89,7 +89,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         for stage in ("planning", "storyboard"):
             comic_sol("skill", "record-stage", str(project), stage)
         comic_sol("handoff", "prepare", str(project))
-        archive_root = Path(tempfile.mkdtemp())
+        archive_root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, archive_root, True)
         archive = archive_root / "sunlight-courier.comic-sol-handoff"
         comic_sol("handoff", "export", str(project), "--output", str(archive))

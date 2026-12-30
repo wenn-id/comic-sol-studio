@@ -38,7 +38,7 @@ locally verified binary and record its SHA-256.
 ```bash
 docker compose build
 docker compose up -d
-curl -fsS http://127.0.0.1:8765/healthz
+curl -fsS "http://${COMIC_SOL_BIND_HOST:-127.0.0.1}:8765/healthz"
 ```
 
 The image runs as uid `10001` (`comic-sol`), stores all durable state
