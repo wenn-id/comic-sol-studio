@@ -39,9 +39,7 @@ from comic_sol_web.generation.store import GenerationJob
 from comic_sol_web.generation.types import AuthMode
 from comic_sol_web.migrations import apply_migrations
 from comic_sol_web.projects import ProjectService
-
-from comic_sol_product.engine import comic_sol
-from comic_sol_product.engine.handoff_archive import export_handoff_archive
+from tests.engine_fixtures import png_bytes
 
 
 class NullCredentialResolver:
@@ -81,13 +79,7 @@ class FakeAuth:
 
 def bounded_png(width: int = 8, height: int = 8) -> bytes:
     """Valid PNG bytes for raster tests, generated rather than hand-encoded."""
-    import io
-
-    from PIL import Image
-
-    stream = io.BytesIO()
-    Image.new("RGB", (width, height), "#334455").save(stream, format="PNG")
-    return stream.getvalue()
+    return png_bytes(width, height, "#334455")
 
 
 def headers(revision: int = 0, *, key: str | None = None) -> dict[str, str]:
@@ -135,10 +127,13 @@ class WiredAppFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
-        self.data_root = Path(self.temporary_directory.name) / "web-data"
+        # Resolve platform aliases (macOS /var -> /private/var): the native
+        # engine refuses data roots with symlinked components (CS-SEC-001).
+        self.data_root = Path(self.temporary_directory.name).resolve() / "web-data"
         self.database = Database(self.data_root / "application.sqlite3")
         apply_migrations(self.database, PROJECT_MIGRATIONS)
         self.gateway = EngineGateway(self.database, self.data_root)
+        self.addCleanup(lambda: self.gateway.close())
         self.projects = ProjectService(self.gateway)
         self.assets = AssetStore(self.database, self.data_root)
         self.clock_value = 1_000
@@ -190,13 +185,15 @@ class WiredAppFixture(unittest.TestCase):
         return client, auth
 
     def portable_archive(self) -> Path:
-        """Export a real golden handoff archive via the public engine surface."""
+        """Export a real golden handoff archive via the native engine CLI."""
+        from tests.engine_fixtures import comic_sol
+
         project = self.planner_project()
-        comic_sol.prepare_handoff(project)
-        archive_root = Path(tempfile.mkdtemp())
+        comic_sol("handoff", "prepare", str(project))
+        archive_root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, archive_root, True)
         archive = archive_root / "golden.comic-sol-handoff"
-        export_handoff_archive(project, archive)
+        comic_sol("handoff", "export", str(project), "--output", str(archive))
         return archive
 
     def planner_project(self) -> Path:

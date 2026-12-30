@@ -1,6 +1,8 @@
 """Offline canonical review and finalization boundary coverage."""
 
+import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -17,21 +19,26 @@ from comic_sol_web.engine_gateway import (
     ProjectUnavailableError,
     StaleProjectRevisionError,
 )
-from comic_sol_web.planning.types import VisualReviewResult
+from comic_sol_web.planning.types import (
+    _PANEL_CHECK_IDS as PANEL_CHECK_IDS,
+    _SUBJECTIVE_PAGE_CHECK_IDS as SUBJECTIVE_PAGE_CHECK_IDS,
+    VisualReviewResult,
+)
 from comic_sol_web.projects import ProjectService
 from comic_sol_web.auth import SessionPrincipal
 from comic_sol_web.database import Database
 from comic_sol_web.generation.types import AuthMode, JobState
 from comic_sol_web.migrations import WORKFLOW_MIGRATIONS, apply_migrations
 from comic_sol_web.workflow import WorkflowConflictError, WorkflowService
-from comic_sol_product.engine import comic_sol
-from comic_sol_product.engine.core_primitives import PANEL_CHECK_IDS
-from comic_sol_product.engine.project_io import ProjectTransaction
-from comic_sol_product.engine.reference_strategy import plan_and_write_reference_plan
-from comic_sol_product.engine.page_quality import SUBJECTIVE_PAGE_CHECK_IDS
-from tests.engine_fixtures import valid_page_reviewer_checks
+from tests.engine_fixtures import (
+    canonical_artifact_bytes,
+    comic_sol,
+    planner_project,
+    valid_page_reviewer_checks,
+)
 from tests.test_projects import (
     GatewayFixture,
+    idempotency_key,
     tree_snapshot,
 )
 
@@ -64,25 +71,32 @@ def panel_review(request, *, failure=False):
 
 
 class CanonicalWorkflowGatewayTests(GatewayFixture):
-    def ready_panel(self):
-        snapshot = self.accept_panel()[0]
-        # The older handoff fixture predates registered planning artifacts.
-        manifest = comic_sol.read_json(snapshot.root / "project.json")
-        for name, path in (
+    def import_prepared(self):
+        """Import a handoff archive whose planning/storyboard stages are recorded."""
+        _root, project = planner_project(self)
+        manifest_path = project / "project.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        for name, relative in (
             ("story_plan", "plan/story-plan.json"),
             ("character_bible", "plan/character-bible.json"),
             ("storyboard", "plan/storyboard.json"),
         ):
             manifest["artifacts"][name] = {
-                "path": path,
-                "sha256": comic_sol.sha256_file(snapshot.root / path),
+                "path": relative,
+                "sha256": hashlib.sha256((project / relative).read_bytes()).hexdigest(),
             }
-        with ProjectTransaction(snapshot.root, "fixture-planning-artifacts") as transaction:
-            transaction.stage_bytes("project.json", comic_sol.canonical_artifact_bytes(manifest))
-        comic_sol.record_stage(snapshot.root, "planning")
-        comic_sol.record_stage(snapshot.root, "storyboard")
-        self.gateway = EngineGateway.open(self.data_root)
-        self.service = ProjectService(self.gateway)
+        manifest_path.write_bytes(canonical_artifact_bytes(manifest))
+        for stage in ("planning", "storyboard"):
+            comic_sol("skill", "record-stage", str(project), stage)
+        comic_sol("handoff", "prepare", str(project))
+        archive_root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, archive_root, True)
+        archive = archive_root / "sunlight-courier.comic-sol-handoff"
+        comic_sol("handoff", "export", str(project), "--output", str(archive))
+        return self.service.import_project(self.alice, archive, idempotency_key())
+
+    def ready_panel(self):
+        snapshot = self.accept_panel()[0]
         return self.service.snapshot(self.alice, snapshot.project_id)
 
     def reviewed_panel(self):
@@ -124,16 +138,15 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         self.assertFalse((composed.root / "qa/pages/page-001.json").exists())
         with self.assertRaises(GatewayInputError):
             self.service.finalize(self.alice, composed.project_id, composed.revision)
-        with (
-            mock.patch("comic_sol_web.engine_gateway._letter_panels.letter_project") as letter,
-            mock.patch("comic_sol_web.engine_gateway._compose_pages.compose_project") as compose,
-        ):
-            repeated = self.service.prepare_pages(
-                self.alice, composed.project_id, composed.revision
-            )
-        letter.assert_not_called()
-        compose.assert_not_called()
-        self.assertEqual(composed.revision, repeated.revision)
+        page_png = composed.root / "pages/page-001.png"
+        page_bytes = page_png.read_bytes()
+        clean_png = composed.root / "panels/p01-01/clean.png"
+        clean_bytes = clean_png.read_bytes()
+        repeated = self.service.prepare_pages(self.alice, composed.project_id, composed.revision)
+        self.assertEqual("COMPOSED", repeated.status)
+        self.assertEqual(page_bytes, page_png.read_bytes())
+        self.assertEqual(clean_bytes, clean_png.read_bytes())
+        composed = repeated
         before = tree_snapshot(composed.root)
         page_request = self.service.page_review_input(
             self.alice, composed.project_id, composed.revision, 1
@@ -232,12 +245,8 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
             1,
             VisualReviewResult(tuple(checks), (), {}),
         )
-        with (
-            self.assertRaises(ValueError),
-            mock.patch("comic_sol_web.engine_gateway.comic_sol.finalize_project") as finalize,
-        ):
+        with self.assertRaises(ValueError):
             self.service.finalize(self.alice, failed.project_id, failed.revision)
-        finalize.assert_not_called()
         passed = self.service.publish_page_review(
             self.alice,
             failed.project_id,
@@ -274,7 +283,8 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
             VisualReviewResult(tuple(checks), review.character_assessments, {}),
         )
         self.assertIn(
-            checks[2]["evidence"], comic_sol.read_json(reviewed.root / "project.json")["warnings"]
+            checks[2]["evidence"],
+            json.loads((reviewed.root / "project.json").read_bytes())["warnings"],
         )
         composed = self.service.prepare_pages(self.alice, reviewed.project_id, reviewed.revision)
         page_checks = valid_page_reviewer_checks(composed.root, 1)
@@ -288,7 +298,7 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         )
         self.assertIn(
             page_checks[0]["evidence"],
-            comic_sol.read_json(reviewed.root / "project.json")["warnings"],
+            json.loads((reviewed.root / "project.json").read_bytes())["warnings"],
         )
         final, pdf = self.service.finalize(
             self.alice, page_reviewed.project_id, page_reviewed.revision
@@ -298,13 +308,12 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
 
     def test_character_free_panel_uses_plain_identity_evidence(self):
         snapshot = self.ready_panel()
-        storyboard = comic_sol.read_json(snapshot.root / "plan/storyboard.json")
+        storyboard_path = snapshot.root / "plan/storyboard.json"
+        storyboard = json.loads(storyboard_path.read_bytes())
         storyboard["pages"][0]["panels"][0].update(characters=[], text=[])
-        with ProjectTransaction(snapshot.root, "fixture-empty-cast") as transaction:
-            transaction.stage_bytes(
-                "plan/storyboard.json", comic_sol.canonical_artifact_bytes(storyboard)
-            )
-        plan_and_write_reference_plan(snapshot.root)
+        storyboard_path.write_bytes(canonical_artifact_bytes(storyboard))
+        comic_sol("skill", "reference-strategy", str(snapshot.root), "--plan")
+        self.gateway.close()
         self.gateway = EngineGateway.open(self.data_root)
         self.service = ProjectService(self.gateway)
         current = self.service.snapshot(self.alice, snapshot.project_id)
@@ -315,18 +324,28 @@ class CanonicalWorkflowGatewayTests(GatewayFixture):
         reviewed = self.service.publish_panel_review(
             self.alice, current.project_id, current.revision, "p01-01", panel_review(request)
         )
-        record = comic_sol.read_json(reviewed.root / "qa/panels/p01-01.json")
+        record = json.loads((reviewed.root / "qa/panels/p01-01.json").read_bytes())
         self.assertEqual("accept", record["decision"])
         self.assertNotIn("provenance", record["checks"][0])
 
     def test_partial_engine_mutation_reconciles_once(self):
         snapshot = self.reviewed_panel()
-        with mock.patch(
-            "comic_sol_web.engine_gateway._compose_pages.compose_project",
-            side_effect=RuntimeError("interrupted"),
-        ):
+        reconcile_calls = 0
+        original_reconcile = EngineGateway._reconcile_row
+
+        def flaky_reconcile(gateway_self, connection, project_id, state):
+            nonlocal reconcile_calls
+            reconcile_calls += 1
+            if reconcile_calls == 2:
+                raise RuntimeError("interrupted")
+            return original_reconcile(gateway_self, connection, project_id, state)
+
+        with mock.patch.object(EngineGateway, "_reconcile_row", flaky_reconcile):
             with self.assertRaises(RuntimeError):
                 self.service.prepare_pages(self.alice, snapshot.project_id, snapshot.revision)
+        self.gateway.close()
+        self.gateway = EngineGateway.open(self.data_root)
+        self.service = ProjectService(self.gateway)
         updated = self.service.snapshot(self.alice, snapshot.project_id)
         self.assertEqual(snapshot.revision + 1, updated.revision)
 

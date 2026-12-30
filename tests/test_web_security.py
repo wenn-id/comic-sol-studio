@@ -42,14 +42,13 @@ from comic_sol_web.security import (
     redact_text,
 )
 
+from tests.engine_fixtures import png_bytes
 from tests.fixtures.wp16_fixture import (
+    NullCredentialResolver,
     WiredAppFixture,
     bounded_png,
     headers,
     pump,
-)
-from tests.fixtures.wp16_fixture import (  # re-exported wiring symbols
-    NullCredentialResolver,
 )
 
 from comic_sol_web.generation.providers.base import ProviderRegistry
@@ -515,16 +514,12 @@ class TestCallbackForgeryAndRace(WiredAppFixture):
         from comic_sol_web.generation.service import (
             GenerationConflictError,
         )
-        from PIL import Image as _PILImage
-        import io as _io
 
         client, _auth = self.client(self.alice)
         # Use the agent provider so the job enters POLLING and keeps its
         # external_job_id bound while the callback surface is exercised.
         job_id, _pid, _rev = self._queue_agent(client)
-        stream = _io.BytesIO()
-        _PILImage.new("RGB", (8, 8), "#334455").save(stream, format="PNG")
-        png_bytes = stream.getvalue()
+        raster_bytes = png_bytes(8, 8, "#334455")
 
         # Pump once so the agent adapter binds external_job_id and lease.
         pump(self.generation, 1)
@@ -568,7 +563,7 @@ class TestCallbackForgeryAndRace(WiredAppFixture):
                 result=GenerationResult(
                     external_job_id="forged-external-mismatch",
                     state=JobState.ACCEPTED,
-                    raster_bytes=png_bytes,
+                    raster_bytes=raster_bytes,
                     media_type="image/png",
                     effective_parameters={},
                     usage={},
@@ -617,11 +612,7 @@ class TestCallbackForgeryAndRace(WiredAppFixture):
         # second completion with a new (wrong) raster must be rejected, not
         # silently overwrite the existing receipt.
         if before_state == "accepted":
-            from PIL import Image as _PILImage
-
-            stream = io.BytesIO()
-            _PILImage.new("RGB", (8, 8), "#abcdef").save(stream, format="PNG")
-            other_bytes = stream.getvalue()
+            other_bytes = png_bytes(8, 8, "#abcdef")
 
             with self.assertRaises(GenerationConflictError):
                 self.generation.record_result(

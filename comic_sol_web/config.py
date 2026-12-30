@@ -232,13 +232,40 @@ class WebConfig:
             raise WebConfigError(f"{DATA_ROOT_VAR} must be an absolute path")
         host = environ.get("COMIC_SOL_WEB_HOST", "127.0.0.1")
         try:
-            if not ipaddress.ip_address(host).is_loopback:
-                raise ValueError
+            loopback = ipaddress.ip_address(host).is_loopback
         except ValueError:
-            raise WebConfigError("COMIC_SOL_WEB_HOST must be a loopback IP address") from None
+            loopback = False
+        if not loopback:
+            # Containers publish only on the host loopback, so binding every
+            # interface inside the container netns is equivalent. Any other
+            # non-loopback bind still requires the explicit opt-in flag.
+            container_bind = (
+                host == "0.0.0.0" and environ.get("COMIC_SOL_WEB_CONTAINER_BIND", "").strip() == "1"
+            )
+            if not container_bind:
+                raise WebConfigError(
+                    "COMIC_SOL_WEB_HOST must be a loopback IP address "
+                    "(or 0.0.0.0 with COMIC_SOL_WEB_CONTAINER_BIND=1)"
+                ) from None
+        session_secret = environ.get(SESSION_SECRET_VAR, "").strip()
+        encryption_secret = environ.get(ENCRYPTION_SECRET_VAR, "").strip()
+        if session_secret or encryption_secret:
+            # Optional persisted secrets keep sessions stable across restarts;
+            # both must be supplied together and meet the secret floor.
+            for name, value in (
+                (SESSION_SECRET_VAR, session_secret),
+                (ENCRYPTION_SECRET_VAR, encryption_secret),
+            ):
+                if len(value) < MINIMUM_SECRET_LENGTH:
+                    raise WebConfigError(
+                        f"{name} must be at least {MINIMUM_SECRET_LENGTH} characters"
+                    )
+        else:
+            session_secret = secrets.token_urlsafe(48)
+            encryption_secret = secrets.token_urlsafe(48)
         return cls(
-            session_secret=secrets.token_urlsafe(48),
-            encryption_secret=secrets.token_urlsafe(48),
+            session_secret=session_secret,
+            encryption_secret=encryption_secret,
             data_root=data_root,
             hosted_secret_references=MappingProxyType(
                 {

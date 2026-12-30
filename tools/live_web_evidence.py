@@ -32,17 +32,47 @@ import hashlib
 import json
 import re
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
-from PIL import Image, UnidentifiedImageError
-from PIL.Image import DecompressionBombError
-
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from comic_sol_product.engine.input_limits import looks_like_secret
+from comic_sol_web.native_client import (
+    NativeClient,
+    NativeGatewayError,
+    ProviderRasterError,
+    RasterProcessor,
+)
+
+_NATIVE_ROOT: Any = None
+_NATIVE_CLIENT: Any = None
+_NATIVE_RASTER: Any = None
+
+
+def _native() -> tuple[Any, Any]:
+    """Lazily bind one ``comic-sol studio`` gateway for evidence validation."""
+    global _NATIVE_ROOT, _NATIVE_CLIENT, _NATIVE_RASTER
+    if _NATIVE_CLIENT is None:
+        root = Path(tempfile.mkdtemp(prefix="comic-sol-evidence-")).resolve()
+        (root / "staging").mkdir()
+        client = NativeClient(NativeClient.resolve_binary(), root)
+        _NATIVE_ROOT = root
+        _NATIVE_CLIENT = client
+        _NATIVE_RASTER = RasterProcessor(client, root / "staging")
+    return _NATIVE_CLIENT, _NATIVE_RASTER
+
+
+def _looks_like_secret(value: str) -> bool:
+    client, _raster = _native()
+    try:
+        data = client.call("narrative.check_secret", {"text": value})
+    except NativeGatewayError as error:
+        raise EvidenceError("native secret scan is unavailable") from error
+    return data.get("has_secret") is True if isinstance(data, Mapping) else False
+
 
 SCHEMA_VERSION = "1.0"
 KIND = "web-live-evidence"
@@ -112,7 +142,7 @@ def _is_digest(value: object, length: int) -> bool:
 def _text(value: object, label: str, *, maximum: int = 240) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
         raise EvidenceError(f"{label} must be a non-empty string of at most {maximum} characters")
-    if looks_like_secret(value):
+    if _looks_like_secret(value):
         raise EvidenceError(f"{label} must not contain credentials or secrets")
     if any(character in value for character in ("\r", "\n", "|", "`")):
         raise EvidenceError(f"{label} must not contain Markdown control characters")
@@ -242,13 +272,21 @@ def _validate_artifact(root: Path, value: object, label: str) -> dict[str, Any]:
         raise EvidenceError(f"{label}.sha256 does not match the retained file")
     extra: dict[str, Any] = {}
     if kind == "image":
+        _client, raster = _native()
         try:
-            with Image.open(path) as image:
-                image.verify()
-            with Image.open(path) as image:
-                width, height = image.size
-        except (OSError, UnidentifiedImageError, DecompressionBombError) as error:
+            content = path.read_bytes()
+            info = raster.inspect(content)
+        except (OSError, ProviderRasterError) as error:
             raise EvidenceError(f"{label}.path must be a decodable image raster") from error
+        width = info.get("width")
+        height = info.get("height")
+        if (
+            isinstance(width, bool)
+            or isinstance(height, bool)
+            or not isinstance(width, int)
+            or not isinstance(height, int)
+        ):
+            raise EvidenceError(f"{label}.path must be a decodable image raster")
         if width < 64 or height < 64:
             raise EvidenceError(f"{label}.path must be at least 64x64 pixels")
         extra = {"width": width, "height": height}

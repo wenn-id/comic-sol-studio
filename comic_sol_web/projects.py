@@ -187,3 +187,31 @@ class ProjectService:
     ) -> Mapping[str, Path]:
         self._authorize(principal, project_id)
         return self.gateway.export(project_id, expected_revision, formats)
+
+    def committed_promotion(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        job_id: str,
+        expected_checksum: str,
+    ) -> tuple[Mapping[str, object] | None, int]:
+        """Return ``(details, revision)`` proving canonical raster retention."""
+        self._authorize(principal, project_id)
+        return self.gateway.committed_promotion(project_id, job_id, expected_checksum)
+
+    def agent_bindings(
+        self,
+        principal: SessionPrincipal,
+        project_id: str,
+        expected_revision: int,
+    ) -> Mapping[str, object] | None:
+        """Return canonical handoff agent bindings, or ``None`` when absent."""
+        self._authorize(principal, project_id)
+        return self.gateway.agent_bindings(project_id, expected_revision)
+
+    def engine_limits(self) -> Mapping[str, object]:
+        """Return canonical engine resource limits from ``studio.meta``."""
+        limits = self.gateway.meta.get("limits")
+        if not isinstance(limits, Mapping):
+            raise ValueError("native engine limits are invalid")
+        return limits

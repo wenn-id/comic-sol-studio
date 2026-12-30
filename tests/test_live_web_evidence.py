@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from typing import Mapping
 
-from PIL import Image
+from tests.engine_fixtures import png_bytes
 
 from tools.live_web_evidence import (
     ALLOWED_ENVIRONMENTS,
@@ -39,9 +39,8 @@ def _candidate_sha() -> str:
 
 
 def _make_png(path: Path, *, width: int = 96, height: int = 96) -> str:
-    image = Image.new("RGB", (width, height), (24, 24, 32))
     path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(path, format="PNG")
+    path.write_bytes(png_bytes(width, height, "#181820"))
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 

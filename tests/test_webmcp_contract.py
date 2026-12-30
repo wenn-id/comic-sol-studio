@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import shutil
 import subprocess
@@ -11,7 +10,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from tests.support import engine_source, valid_environment
+from tests.engine_fixtures import mcp_tool_names
+from tests.support import valid_environment
 
 
 WEB_ROOT = Path(__file__).resolve().parents[1]
@@ -758,23 +758,10 @@ class WebMcpContractTests(unittest.TestCase):
         self.assertEqual(4, result["publishedRevision"])
         self.assertEqual(1, result["publishedJobCount"])
 
-    def test_local_mcp_surface_remains_exactly_seventeen_tools(self) -> None:
-        source = engine_source("mcp_server").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        names = {
-            node.name
-            for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any(
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Attribute)
-                and isinstance(decorator.func.value, ast.Name)
-                and decorator.func.value.id == "mcp"
-                and decorator.func.attr == "tool"
-                for decorator in node.decorator_list
-            )
-        }
-        self.assertEqual(17, len(names), sorted(names))
+    def test_local_mcp_surface_remains_exactly_eighteen_tools(self) -> None:
+        names = mcp_tool_names()
+        self.assertEqual(18, len(names), sorted(names))
+        self.assertEqual(18, len(set(names)))
         self.assertTrue(all(name.startswith("comic_") for name in names))
 
     def test_static_source_and_wheel_inventory_include_webmcp(self) -> None:

@@ -217,7 +217,7 @@ authorized**, so every provider route below is at most *offline-qualified* or
 
 - The WebMCP client surface is exactly **five read tools and nine write
   tools** (see [WebMCP tool surface](webmcp-tools.md)).
-- The local MCP surface remains **exactly 17 `comic_*` tools**; WP17 does not
+- The local MCP surface remains **exactly 18 `comic_*` tools**; WP17 does not
   change it.
 - The hosted server never opens a connection to a user's `localhost`. Local
   assets reach Studio only through page-owned handles or agent-native handoff —
@@ -236,6 +236,8 @@ authorized**, so every provider route below is at most *offline-qualified* or
 - [Provider matrix](providers.md)
 - [WebMCP tool surface](webmcp-tools.md)
 - [Security and privacy](security.md)
+- [Deployment guide](deployment-guide.md)
 - [Deployment](deployment.md)
+- [Container deployment](container-deployment.md)
 - [Rollback and recovery](rollback.md)
 - [Live evidence collection framework](live-evidence.md) — what is needed before any live smoke, real deployment, real `document.modelContext` session, or published release asset can be marked `live-verified` or `manually exercised` (issue #321).

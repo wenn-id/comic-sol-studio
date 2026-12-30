@@ -1,32 +1,69 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import ipaddress
 import json
 import os
 import stat
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 import httpx
-from PIL import Image, UnidentifiedImageError
 
-from comic_sol_product.cli import _load_engine_module
+from comic_sol_web.native_client import NativeGatewayError, ProviderRasterError
 
 from ..types import ErrorCategory
 from .base import ProviderError
 
+if TYPE_CHECKING:
+    from comic_sol_web.native_client import RasterProcessor
+
 JSONErrorClassifier = Callable[[int, Mapping[str, object]], ErrorCategory | None]
 MultipartFile = tuple[str, tuple[str, bytes, str]]
-_ALLOWED_RASTER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-_FORMAT_MEDIA_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 _MAX_RASTER_PIXELS = 40_000_000
 _MAX_DECODED_RASTER_BYTES = 160 * 1024 * 1024
 _O_BINARY = getattr(os, "O_BINARY", 0)
-_project_io = _load_engine_module("project_io")
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT on Windows
+_raster_processor: "RasterProcessor | None" = None
+_default_processor: "RasterProcessor | None" = None
+_default_processor_lock = threading.Lock()
+
+
+def configure_raster_processor(processor: "RasterProcessor | None") -> None:
+    """Bind provider raster validation to the shared native gateway processor."""
+    global _raster_processor
+    _raster_processor = processor
+
+
+def _processor() -> "RasterProcessor":
+    global _default_processor
+    configured = _raster_processor
+    if configured is not None and configured.data_root.is_dir():
+        return configured
+    if _default_processor is None:
+        with _default_processor_lock:
+            if _default_processor is None:
+                import atexit
+                import tempfile
+
+                from comic_sol_web.native_client import NativeClient, RasterProcessor
+
+                # Resolve platform aliases (macOS /var -> /private/var): the
+                # native engine refuses gateway roots with symlinked parts.
+                root = Path(tempfile.mkdtemp(prefix="comic-sol-raster-")).resolve()
+                try:
+                    client = NativeClient(NativeClient.resolve_binary(), root)
+                except NativeGatewayError as error:
+                    raise ProviderError(ErrorCategory.PROVIDER_ERROR) from error
+                processor = RasterProcessor(client, root / "staging")
+                _default_processor = processor
+                atexit.register(client.close)
+    return _default_processor
 
 
 @dataclass(frozen=True)
@@ -261,7 +298,7 @@ class BoundedHTTPClient:
 def read_reference_raster(path: Path, max_bytes: int) -> tuple[bytes, str]:
     """Read one plain local raster without following linked path components."""
     try:
-        source = _project_io.open_path_nofollow(path.absolute(), flags=os.O_RDONLY | _O_BINARY)
+        source = _open_path_nofollow(path.absolute(), flags=os.O_RDONLY | _O_BINARY)
         with source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise ProviderError(ErrorCategory.INVALID_OUTPUT)
@@ -276,30 +313,72 @@ def read_reference_raster(path: Path, max_bytes: int) -> tuple[bytes, str]:
 
 
 def validate_raster(content: bytes, supplied_media_type: str) -> tuple[bytes, str]:
-    media_type = supplied_media_type.partition(";")[0].strip().lower()
-    if media_type and media_type not in _ALLOWED_RASTER_TYPES:
-        raise ProviderError(ErrorCategory.INVALID_OUTPUT)
+    """Validate provider raster bytes through the native engine decoder."""
     try:
-        with Image.open(io.BytesIO(content)) as raster:
-            sniffed = _FORMAT_MEDIA_TYPES.get(raster.format or "")
-            width, height = raster.size
-            bands = len(raster.getbands())
-            if (
-                sniffed is None
-                or width <= 0
-                or height <= 0
-                or width * height > _MAX_RASTER_PIXELS
-                or width * height * max(1, bands) > _MAX_DECODED_RASTER_BYTES
-            ):
-                raise ProviderError(ErrorCategory.INVALID_OUTPUT)
-            raster.verify()
-    except ProviderError:
-        raise
-    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, SyntaxError, ValueError):
-        raise ProviderError(ErrorCategory.INVALID_OUTPUT) from None
-    if media_type and media_type != sniffed:
+        validated, media_type, info = _processor().validate(content, supplied_media_type)
+    except ProviderRasterError as error:
+        raise ProviderError(ErrorCategory.INVALID_OUTPUT) from error
+    width = info.get("width")
+    height = info.get("height")
+    has_alpha = info.get("has_alpha") is True
+    if (
+        isinstance(width, bool)
+        or isinstance(height, bool)
+        or not isinstance(width, int)
+        or not isinstance(height, int)
+        or width <= 0
+        or height <= 0
+        or width * height > _MAX_RASTER_PIXELS
+        or width * height * (4 if has_alpha else 3) > _MAX_DECODED_RASTER_BYTES
+    ):
         raise ProviderError(ErrorCategory.INVALID_OUTPUT)
-    return content, sniffed
+    return validated, media_type
+
+
+def normalize_raster(content: bytes, width: int, height: int) -> bytes:
+    """Center-crop and resample raster bytes to an exact-size opaque RGB PNG."""
+    try:
+        normalized = _processor().normalize(content, width, height, mode="crop")
+    except ProviderRasterError as error:
+        raise ProviderError(ErrorCategory.INVALID_OUTPUT) from error
+    _raster, media_type = validate_raster(normalized, "image/png")
+    if media_type != "image/png":
+        raise ProviderError(ErrorCategory.INVALID_OUTPUT)
+    return normalized
+
+
+def _open_path_nofollow(path: Path, *, flags: int = os.O_RDONLY, mode: int = 0):
+    """Open an absolute path while refusing symlink components (POSIX dir-fd walk)."""
+    if not path.is_absolute():
+        raise ValueError("path must be absolute")
+    parts = path.parts
+    if sys.platform == "darwin" and parts[:2] == ("/", "var"):
+        path = Path("/private", *parts[1:])
+        parts = path.parts
+    if os.name == "nt" or not _O_NOFOLLOW:
+        current = Path(parts[0])
+        for part in parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError("path must not contain symlinks or reparse points")
+            try:
+                attributes = getattr(current.stat(follow_symlinks=False), "st_file_attributes", 0)
+            except (AttributeError, FileNotFoundError):
+                attributes = 0
+            if attributes & _REPARSE_POINT:
+                raise ValueError("path must not contain symlinks or reparse points")
+        return os.fdopen(os.open(path, flags, mode), "rb")
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O_NOFOLLOW
+    current_fd = os.open(parts[0], directory_flags)
+    try:
+        for part in parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = child
+        descriptor = os.open(parts[-1], flags | _O_NOFOLLOW, mode, dir_fd=current_fd)
+    finally:
+        os.close(current_fd)
+    return os.fdopen(descriptor, "rb")
 
 
 def _parse_json_object(body: bytes, media_type: str, *, required: bool) -> Mapping[str, object]:

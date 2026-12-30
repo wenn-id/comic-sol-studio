@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from comic_sol_web.generation.catalog import CATALOG
-from tests.support import engine_source
+from tests.engine_fixtures import mcp_tool_names
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -290,7 +290,7 @@ class WebIndexContractTests(unittest.TestCase):
         surfaces = collapsed(section(self.document, "Tool surfaces"))
         self.assertIn("five read", surfaces)
         self.assertIn("nine write", surfaces)
-        self.assertIn("exactly 17", surfaces)
+        self.assertIn("exactly 18", surfaces)
 
 
 class WebProvidersContractTests(unittest.TestCase):
@@ -867,13 +867,12 @@ class WebMcpSurfaceContractTests(unittest.TestCase):
                 self.assertIn(f"`{tool}`", writes, tool)
                 self.assertNotIn(f"`{tool}`", reads, tool)
 
-    def test_local_mcp_remains_exactly_seventeen_tools(self) -> None:
-        """check local mcp remains exactly seventeen tools."""
-        source = engine_source("mcp_server").read_text(encoding="utf-8")
-        tools = re.findall(r"@mcp\.tool\(\)\n(?:@[^\n]+\n)*def (comic_[a-z_]+)\(", source)
-        self.assertEqual(17, len(tools), sorted(tools))
-        self.assertEqual(17, len(set(tools)))
-        self.assertIn("exactly 17", collapsed(read("docs/index.md")))
+    def test_local_mcp_remains_exactly_eighteen_tools(self) -> None:
+        """check local mcp remains exactly eighteen tools."""
+        names = mcp_tool_names()
+        self.assertEqual(18, len(names), sorted(names))
+        self.assertEqual(18, len(set(names)))
+        self.assertIn("exactly 18", collapsed(read("docs/index.md")))
 
 
 class WebDocumentationLinkTests(unittest.TestCase):

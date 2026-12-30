@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Mapping
 
 import httpx
-from PIL import Image
 
 from tests import support as _support  # noqa: F401  # Checkout import path setup.
 
@@ -18,14 +17,11 @@ from comic_sol_web.generation.providers.base import ProviderError
 from comic_sol_web.generation.providers.http import read_reference_raster
 from comic_sol_web.generation.providers.openai import OpenAIProvider
 from comic_sol_web.generation.types import ErrorCategory, GenerationRequest, JobState
+from tests.engine_fixtures import png_bytes
 
 CANARY = "openai-canary-secret-that-must-never-escape"
 MODEL = "gpt-image-2"
-PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc````"
-    b"\x00\x00\x00\x05\x00\x01\xa5\xf6E@\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+PNG = png_bytes(16, 24)
 
 
 def make_request(
@@ -61,8 +57,10 @@ def image_response(*, data: str | None = None) -> dict[str, object]:
 
 def png_size(content: bytes | None) -> tuple[int, int]:
     assert content is not None
-    with Image.open(io.BytesIO(content)) as raster:
-        return raster.size
+    assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert content[12:16] == b"IHDR"
+    width, height = struct.unpack(">II", content[16:24])
+    return width, height
 
 
 class OpenAIProviderTests(unittest.IsolatedAsyncioTestCase):

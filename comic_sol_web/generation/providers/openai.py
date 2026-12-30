@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-import io
 from collections.abc import Mapping, Sequence
 
 import httpx
-from PIL import Image, UnidentifiedImageError
 
 from ..catalog import OPENAI_IMAGE_CAPABILITIES
 from ..types import ErrorCategory, GenerationRequest, GenerationResult, JobState, ProviderModel
@@ -15,6 +13,7 @@ from .http import (
     BoundedHTTPClient,
     MultipartFile,
     TransportPolicy,
+    normalize_raster,
     read_reference_raster,
     validate_raster,
 )
@@ -225,30 +224,6 @@ def _provider_size(width: int, height: int) -> tuple[int, int]:
 
 def _normalize_raster(content: bytes, width: int, height: int) -> bytes:
     """Center-crop then re-encode an exact RGB PNG for canonical handoff."""
-    try:
-        with Image.open(io.BytesIO(content)) as source:
-            source.load()
-            source_width, source_height = source.size
-            if source_width < 1 or source_height < 1:
-                raise ProviderError(ErrorCategory.INVALID_OUTPUT)
-            if source_width * height > source_height * width:
-                crop_width = source_height * width // height
-                left = (source_width - crop_width) // 2
-                box = (left, 0, left + crop_width, source_height)
-            else:
-                crop_height = source_width * height // width
-                top = (source_height - crop_height) // 2
-                box = (0, top, source_width, top + crop_height)
-            normalized = (
-                source.crop(box).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            )
-            rendered = io.BytesIO()
-            normalized.save(rendered, format="PNG", optimize=False, compress_level=9)
-    except ProviderError:
-        raise
-    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError):
-        raise ProviderError(ErrorCategory.INVALID_OUTPUT) from None
-    result, media_type = validate_raster(rendered.getvalue(), "image/png")
-    if media_type != "image/png":
+    if width < 1 or height < 1:
         raise ProviderError(ErrorCategory.INVALID_OUTPUT)
-    return result
+    return normalize_raster(content, width, height)
